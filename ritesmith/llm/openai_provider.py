@@ -23,6 +23,7 @@ from ritesmith.llm.base import (
 from ritesmith.llm.generation_context import PROMPT_VERSION, prepare_catalog, proposal_kind
 from ritesmith.llm.script_candidate import ASSEMBLY_RULES, expand_script
 from ritesmith.llm.spend_budget import current_spend_budget
+from ritesmith.observability import usage_sink
 from ritesmith.observability.generation import current_trace
 from ritesmith.observability.metrics import llm_errors_total, llm_request_duration, llm_tokens_total
 from ritesmith.workflows.compact import compact_workflow, compile_workflow
@@ -480,6 +481,7 @@ class OpenAIProvider(LLMProvider):
         llm_tokens_total.labels(provider="openai", method=method, token_type="completion").inc(
             stats.completion_tokens
         )
+        usage_sink.record(method, response.model or model, usage)
         if response.choices[0].finish_reason == "length":
             raise LLMError(
                 "LLM completion truncated (finish_reason=length)",
