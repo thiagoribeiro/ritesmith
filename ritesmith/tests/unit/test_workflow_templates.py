@@ -513,3 +513,61 @@ def test_threshold_action_runs_every_action_in_order():
                 }
             }
         )
+
+
+DELAYED = {
+    "delay_seconds": 10,
+    "actions": [
+        {"capability": "switch.on", "target": "luz_sala"},
+        {"capability": "switch.off", "target": "abajur_quarto"},
+    ],
+}
+
+
+def test_delayed_action_waits_then_runs_each_call_once():
+    definition = built("delayed_action", DELAYED)
+    assert definition["entrypoint"] == "wait"
+    sim = WorkflowSimulator(
+        definition,
+        {"act_0": {"success": True, "result": {}}, "act_1": {"success": True, "result": {}}},
+    ).run()
+    assert sim.calls == {"home.execute": 2}
+    assert sim.clock == 10
+    bodies = [n["action"]["request"]["body"]["input"] for n in definition["nodes"][1:]]
+    assert bodies == [
+        {"capability": "switch.on", "target": "luz_sala", "input": {}},
+        {"capability": "switch.off", "target": "abajur_quarto", "input": {}},
+    ]
+
+
+def test_delayed_action_reports_a_failed_call_once():
+    definition = built("delayed_action", {**DELAYED, "failure_notify": "Não consegui."})
+    ok = {"success": True, "result": {}}
+    quiet = WorkflowSimulator(definition, {"act_0": ok, "act_1": ok}).run()
+    assert quiet.calls == {"home.execute": 2}
+    sent = {"ok": True}
+    failed = WorkflowSimulator(
+        definition, {"act_0": {"success": False}, "act_1": ok, "notify_failure": sent}
+    ).run()
+    assert failed.calls == {"home.execute": 2, "telegram.send": 1}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"delay_seconds": 0},
+        {"delay_seconds": 6 * 3600 + 1},
+        {"actions": []},
+        {"notify": "oi"},
+    ],
+)
+def test_delayed_action_params_are_closed(change):
+    with pytest.raises(ValidationError):
+        requested_template(
+            {"template": {"name": "delayed_action", "params": {**DELAYED, **change}}}
+        )
+
+
+def test_only_caller_fixed_recipes_skip_verification():
+    assert TEMPLATES["delayed_action"].verify is False
+    assert all(t.verify for name, t in TEMPLATES.items() if name != "delayed_action")

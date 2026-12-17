@@ -563,10 +563,23 @@ class PlanBuilder:
             logging.getLogger(__name__).warning("regeneration after mismatch failed: %s", exc)
             return None
 
+    @staticmethod
+    def _unverified_recipe(req: CreatePlanRequest) -> bool:
+        """A recipe whose caller fixed every parameter: nothing for the verifier to check."""
+        from ritesmith.workflows.templates import TEMPLATES, requested_template
+
+        try:
+            found = requested_template(req.context)
+        except ValueError:
+            return False
+        return found is not None and not TEMPLATES[found[0]].verify
+
     async def _verify_intent(self, req: CreatePlanRequest, readback: str | None) -> dict | None:
         mode = self.settings.intent_verification
         client = getattr(self.llm, "client", None)
         if mode == "off" or not readback or client is None:
+            return None
+        if self._unverified_recipe(req):
             return None
         from zoneinfo import ZoneInfo
 

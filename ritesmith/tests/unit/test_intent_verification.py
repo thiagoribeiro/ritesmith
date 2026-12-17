@@ -201,3 +201,32 @@ async def test_regeneration_request_carries_the_feedback(monkeypatch):
     assert out == ("step", "artifact", None)
     assert captured["context"]["verifier_feedback"]["reason"] == "faltou desligar o ar"
     assert captured["context"]["user_request"] == USER and captured["reuse"].value == "force_new"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_caller_fixed_recipe_is_not_sent_to_the_verifier(make_client):
+    responses = FakeResponses("mismatch")
+    async with make_client(llm=llm_with(responses), settings=settings("enforce")) as c:
+        r = await c.post(
+            "/plans",
+            json={
+                "intent": "Acender a luz da sala daqui a 10 segundos.",
+                "mode": "propose",
+                "requested_artifact_types": ["trama_workflow"],
+                "context": {
+                    "template": {
+                        "name": "delayed_action",
+                        "params": {
+                            "delay_seconds": 10,
+                            "actions": [{"capability": "switch.on", "target": "luz_sala"}],
+                        },
+                    },
+                    "user_request": ["acende a luz da sala daqui a 10 segundos"],
+                },
+            },
+        )
+    assert r.status_code == 201, r.text
+    plan = r.json()
+    assert plan["verification"] is None and responses.calls == []
+    assert plan["status"] != "blocked"
+    assert "luz_sala" in (plan["readback"] or "")
