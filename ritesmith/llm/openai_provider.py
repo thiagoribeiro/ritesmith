@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, RateLimitError
@@ -31,9 +32,19 @@ from ritesmith.workflows.constructors import CONSTRUCTOR_VERSION
 from ritesmith.workflows.examples import workflow_system
 from ritesmith.workflows.semantic import compile_plan
 
-# gpt-5*/o* reasoning models reject `temperature` on Chat Completions and want
-# `max_completion_tokens` in place of `max_tokens`.
-_REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+# Reasoning models (gpt-5 and later, o-series) reject `temperature` on Chat
+# Completions and want `max_completion_tokens` in place of `max_tokens`. Decided by
+# the family's major version, not a fixed prefix list: a list of prefixes sent
+# `max_tokens` to gpt-6.1-terra and every Lua generation failed with HTTP 400.
+_GPT_MAJOR = re.compile(r"^gpt-(\d+)")
+_O_SERIES = re.compile(r"^o\d")
+
+
+def is_reasoning_model(model: str) -> bool:
+    m = _GPT_MAJOR.match(model)
+    if m:
+        return int(m.group(1)) >= 5
+    return bool(_O_SERIES.match(model))
 
 # Legacy JSON-mode response examples; experimental contracts are generated from types.
 _LUA_RESPONSE_SCHEMA = json.dumps(
@@ -395,7 +406,7 @@ class OpenAIProvider(LLMProvider):
                 ],
                 "response_format": response_format,
             }
-            if model.startswith(_REASONING_PREFIXES):
+            if is_reasoning_model(model):
                 create_kwargs["max_completion_tokens"] = max_tokens
                 _, effort = self.operation_config(model, method)
                 if effort is not None:
@@ -447,7 +458,7 @@ class OpenAIProvider(LLMProvider):
         except APIStatusError as e:
             llm_errors_total.labels(provider="openai", error_type="LLMError").inc()
             raise (LLMTimeoutError if e.status_code >= 500 else LLMError)(
-                f"OpenAI HTTP status {e.status_code}",
+                f"OpenAI HTTP status {e.status_code}: {str(e)[:300]}",
                 details={"category": "transport", "retryable": e.status_code >= 500},
             ) from e
 
