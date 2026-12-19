@@ -38,7 +38,9 @@ class FakeCompletions:
         usage = SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2)
         msg = SimpleNamespace(content='{"ok": true}')
         return SimpleNamespace(
-            model=kwargs["model"], usage=usage, choices=[SimpleNamespace(message=msg, finish_reason="stop")]
+            model=kwargs["model"],
+            usage=usage,
+            choices=[SimpleNamespace(message=msg, finish_reason="stop")],
         )
 
 
@@ -51,7 +53,9 @@ def provider(**settings):
 @pytest.mark.asyncio
 async def test_gpt6_script_generation_sends_reasoning_params():
     prov, completions = provider(llm_script_model="gpt-6.1-terra", llm_script_effort="medium")
-    await prov._chat("gpt-6.1-terra", "sys", "user", max_tokens=6000, temperature=0.2, method="luau_gen")
+    await prov._chat(
+        "gpt-6.1-terra", "sys", "user", max_tokens=6000, temperature=0.2, method="luau_gen"
+    )
     kw = completions.kwargs
     assert kw["max_completion_tokens"] == 6000
     assert "max_tokens" not in kw and "temperature" not in kw
@@ -61,7 +65,9 @@ async def test_gpt6_script_generation_sends_reasoning_params():
 @pytest.mark.asyncio
 async def test_gpt41_keeps_temperature_and_max_tokens():
     prov, completions = provider()
-    await prov._chat("gpt-4.1-mini", "sys", "user", max_tokens=500, temperature=0.2, method="test_gen")
+    await prov._chat(
+        "gpt-4.1-mini", "sys", "user", max_tokens=500, temperature=0.2, method="test_gen"
+    )
     kw = completions.kwargs
     assert kw["max_tokens"] == 500 and kw["temperature"] == 0.2
     assert "max_completion_tokens" not in kw and "reasoning_effort" not in kw

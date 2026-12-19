@@ -46,6 +46,7 @@ def is_reasoning_model(model: str) -> bool:
         return int(m.group(1)) >= 5
     return bool(_O_SERIES.match(model))
 
+
 # Legacy JSON-mode response examples; experimental contracts are generated from types.
 _LUA_RESPONSE_SCHEMA = json.dumps(
     {

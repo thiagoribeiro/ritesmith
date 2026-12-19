@@ -10,9 +10,7 @@ from ritesmith.runtime.validation_session import LuauValidationSession
 def session(*fixtures):
     s = LuauValidationSession.__new__(LuauValidationSession)
     s.spec = SimpleNamespace(
-        tool_fixtures=[
-            SimpleNamespace(tool=t, args=a, output=o, times=1) for t, a, o in fixtures
-        ]
+        tool_fixtures=[SimpleNamespace(tool=t, args=a, output=o, times=1) for t, a, o in fixtures]
     )
     s.used = Counter()
     return s
