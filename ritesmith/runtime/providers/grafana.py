@@ -46,6 +46,15 @@ def _grafana_list_dashboards(query: str = "") -> list[dict]:
         return [{"error": str(e)}]
 
 
+def _flat_panels(panels: list[dict]) -> list[dict]:
+    """Panels inside collapsed rows live under the row's own `panels`."""
+    out = []
+    for p in panels:
+        out.append(p)
+        out.extend(p.get("panels", []))
+    return out
+
+
 def _grafana_get_dashboard(uid: str) -> dict:
     url = f"{get_settings().grafana_url}/api/dashboards/uid/{uid}"
     try:
@@ -59,8 +68,10 @@ def _grafana_get_dashboard(uid: str) -> dict:
                 "title": p.get("title", ""),
                 "type": p.get("type", ""),
                 "description": p.get("description", ""),
+                # the PromQL each panel plots: tested queries a script can reuse
+                "queries": [t["expr"] for t in p.get("targets", []) if t.get("expr")],
             }
-            for p in db.get("panels", [])
+            for p in _flat_panels(db.get("panels", []))
             if p.get("type") != "row"
         ]
         return {
@@ -124,7 +135,10 @@ class GrafanaProvider(ToolProvider):
                 "grafana.get_dashboard",
                 "readonly_network",
                 _grafana_get_dashboard,
-                description="Get dashboard metadata and panel list by UID.",
+                description=(
+                    "Get dashboard metadata and panels by UID; each panel lists the PromQL "
+                    "queries it plots."
+                ),
                 input_schema={
                     "type": "object",
                     "required": ["uid"],

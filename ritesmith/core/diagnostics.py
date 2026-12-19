@@ -34,7 +34,7 @@ def validation_diagnostics(validation):
         name = check.name
         category = (
             "fixture"
-            if "fixture" in name or "test_spec" in name
+            if "fixture" in name or "test_spec" in name or "test_defect" in name
             else "syntax"
             if "syntax" in name
             else "type"
