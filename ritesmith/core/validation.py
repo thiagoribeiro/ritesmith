@@ -65,10 +65,10 @@ _LUAU_EXTRA_FORBIDDEN = [
 _LUAU_SIZE_FACTOR = 1.5
 
 
-
 # Profiles that only read: when generated tests carry no fixtures, one live run
 # stands in for them. Profiles with effects (notification, home) never run live.
 LIVE_SMOKE_PROFILES = frozenset({"transform_only", "readonly_network"})
+
 
 class ValidationPipeline:
     def __init__(self, settings: Settings | None = None):
@@ -218,9 +218,7 @@ class ValidationPipeline:
 
         diagnostics, test_checks = await asyncio.to_thread(evaluate)
         if smoke_input is not None:
-            test_checks.append(
-                await self._live_smoke(content, profile, smoke_input, output_schema)
-            )
+            test_checks.append(await self._live_smoke(content, profile, smoke_input, output_schema))
         return (
             await self._check_luau_types(
                 content, profile, input_schema, output_schema, diagnostics=diagnostics
