@@ -100,6 +100,13 @@ def assertion_errors(spec, output, counts):
     return errors
 
 
+def test_defect(spec, missing_tool) -> bool:
+    """A case that gave the tool the script called no fixture at all is a defect
+    of the generated test, not of the script: the test writer skipped the data.
+    A fixture for the tool with other arguments is still the script's fault."""
+    return bool(missing_tool) and not any(f.tool == missing_tool for f in spec.tool_fixtures)
+
+
 class LuauValidationSession:
     def __init__(self, settings, profile, input_schema=None, output_schema=None):
         import lunardyson
@@ -117,6 +124,7 @@ class LuauValidationSession:
         self.counts = Counter()
         self.used = Counter()
         self.fixture_error = None
+        self.missing_tool = None  # tool of the last fixture miss
         for name, definition in self.tools.items():
             signature, _ = tool_signature(name, definition)
             self.runtime.tool(
@@ -170,6 +178,7 @@ class LuauValidationSession:
                 _, positional = tool_signature(name, definition)
                 return _invoke(definition.callable, positional, args)
             self.fixture_error = f"Missing fixture for tools.{name}({args})"
+            self.missing_tool = name
             raise FixtureError(self.fixture_error)
 
         return handler
@@ -189,6 +198,7 @@ class LuauValidationSession:
         self.counts.clear()
         self.used.clear()
         self.fixture_error = None
+        self.missing_tool = None
         result = self.runtime.execute(content, spec.input, spec.context)
         output = normalize_output(result.output, self.output_schema) if result.ok else None
         self.last_output = output
