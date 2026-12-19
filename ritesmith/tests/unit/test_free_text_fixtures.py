@@ -17,8 +17,8 @@ def session(*fixtures):
 
 
 def test_promql_written_differently_still_gets_the_fixture():
-    s = session(("grafana.query_prometheus", {"expr": "avg(nubila_temperature_celsius)"}, {}))
-    expr = {"expr": "avg_over_time(nubila_temperature_celsius[24h])"}
+    s = session(("grafana.query_prometheus", {"expr": "avg(outdoor_temperature_celsius)"}, {}))
+    expr = {"expr": "avg_over_time(outdoor_temperature_celsius[24h])"}
     assert s._fixture_for("grafana.query_prometheus", expr) == 0
 
 
