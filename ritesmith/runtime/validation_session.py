@@ -100,6 +100,12 @@ def assertion_errors(spec, output, counts):
     return errors
 
 
+# Tools whose arguments are free text; see LuauValidationSession._fixture_for.
+FREE_TEXT_TOOLS = frozenset(
+    {"grafana.query_prometheus", "web.search", "web.search_semantic", "llm.evaluate"}
+)
+
+
 class LuauValidationSession:
     def __init__(self, settings, profile, input_schema=None, output_schema=None):
         import lunardyson
@@ -130,6 +136,11 @@ class LuauValidationSession:
         argument spelling (``'BRL'`` vs ``'brl'``) without disagreeing on behaviour.
         Exact match wins, then a case-insensitive match. A different value is still a
         miss: the fixture is what makes a wrong symbol or currency fail the test.
+
+        Tools whose argument is free text (a PromQL expression, a search query, an
+        evaluation prompt) are the exception: two generations never spell the same
+        query alike, so an exact match can't exist and every script failed with
+        "Missing fixture". For those, the next unused fixture of the same tool answers.
         """
         available = [
             index
@@ -144,6 +155,8 @@ class LuauValidationSession:
             for index in available:
                 if same(fixtures[index]):
                     return index
+        if name in FREE_TEXT_TOOLS and available:
+            return available[0]
         return None
 
     def _handler(self, name):
