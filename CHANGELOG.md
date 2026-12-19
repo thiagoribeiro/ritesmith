@@ -7,6 +7,10 @@ All notable changes to RiteSmith. The format loosely follows
 ## [Unreleased]
 
 ### Added
+- **`delayed_action` recipe**: wait an exact time (1 s to 6 h), then run up to 12
+  `home.execute` calls; `failure_notify` sends one Telegram message if any call fails.
+  Caller-fixed recipes (`Template.verify=False`) skip the intent verifier, so a short
+  timer is not delayed by a model call.
 - **`stop` in semantic plans**: `{kind:"stop"}` inside a repeat (typically in a condition)
   ends it after the steps before it. "Watch X; when Y do A and B, tell me, and stop" is
   now an ordinary generated plan with any number of actions; before, only recipes could

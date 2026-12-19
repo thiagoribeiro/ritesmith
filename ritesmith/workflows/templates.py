@@ -111,6 +111,19 @@ class PresenceChange(_Closed):
         return self
 
 
+class DelayedAction(_Closed):
+    """Wait a short, exact time, then run the given device calls once ("apaga a luz em 10 s").
+
+    The caller already resolved every target and chose every capability, so nothing is
+    left to interpret: the recipe is not sent to intent verification.
+    """
+
+    delay_seconds: int = Field(ge=1, le=6 * 3600)
+    actions: list[HomeCall] = Field(min_length=1, max_length=12)
+    # Sent when any call does not report success; a delayed action has nobody watching.
+    failure_notify: str | None = Field(default=None, min_length=1, max_length=1000)
+
+
 class Repeat(_Closed):
     every: int = Field(ge=1, le=120)
     unit: Literal["days", "weeks", "months", "years"]
@@ -202,6 +215,10 @@ class Template:
     spec: type[BaseModel]
     build: Callable[[BaseModel, str], dict]
     capabilities: tuple[str, ...]
+    # False when the caller fixed every parameter (targets, capabilities, times) itself:
+    # there is no interpretation left for the intent verifier to check, and its model
+    # call would only delay a short timer.
+    verify: bool = True
 
 
 def _task(base_url: str, node_id: str, capability: str, input_: dict, next_: str) -> dict:
@@ -446,6 +463,32 @@ def presence_change_workflow(spec: PresenceChange, base_url: str) -> dict:
     }
 
 
+def delayed_action_workflow(spec: DelayedAction, base_url: str) -> dict:
+    steps = [f"act_{i}" for i in range(len(spec.actions))]
+    last = "check" if spec.failure_notify else "end"
+    nodes: list[dict] = [
+        # A durable Trama sleep: a restart during the wait does not lose or repeat it.
+        {"id": "wait", "kind": "sleep", "durationSeconds": spec.delay_seconds, "next": steps[0]}
+    ]
+    for i, call in enumerate(spec.actions):
+        nodes.append(_home(base_url, steps[i], call, steps[i + 1] if i + 1 < len(steps) else last))
+    if spec.failure_notify:
+        # Every call runs; one message afterwards if any of them did not succeed.
+        all_ok = {"and": [{"===": [{"var": _out(step, "success")}, True]} for step in steps]}
+        nodes += [
+            {
+                "id": "check",
+                "kind": "switch",
+                "cases": [{"name": "all_ok", "when": all_ok, "target": "end"}],
+                "default": "notify_failure",
+            },
+            _task(
+                base_url, "notify_failure", "telegram.send", {"text": spec.failure_notify}, "end"
+            ),
+        ]
+    return {"name": "delayed_action", "version": "1.0.0", "entrypoint": "wait", "nodes": nodes}
+
+
 def scheduled_reminder_workflow(
     spec: ScheduledReminder, base_url: str, now: datetime | None = None
 ) -> dict:
@@ -510,6 +553,9 @@ TEMPLATES: dict[str, Template] = {
     ),
     "scheduled_reminder": Template(
         ScheduledReminder, scheduled_reminder_workflow, ("telegram.send",)
+    ),
+    "delayed_action": Template(
+        DelayedAction, delayed_action_workflow, ("home.execute", "telegram.send"), verify=False
     ),
 }
 

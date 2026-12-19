@@ -33,7 +33,8 @@ RUN pip install --no-cache-dir --no-deps /opt/my-house
 
 ## Capabilities
 
-The agent, the templates (`threshold_action`, `presence_change`, `presence_reminder`)
+The agent, the templates (`threshold_action`, `presence_change`, `presence_reminder`,
+`delayed_action`)
 and the readback rely on two capabilities:
 
 | Capability | Arguments | Returns |
