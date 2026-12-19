@@ -716,6 +716,11 @@ For external data, define controlled tool responses BEFORE deriving exact expect
 Use supplied fixtures when present. Otherwise construct synthetic schema-valid fixtures.
 Cover normal behavior, boundaries and tool failure propagation; never assume live external data.
 Every external call must have an exact-argument fixture. Expected IDs must exist in fixtures.
+When the goal names a tool or a data source (Prometheus, a web search, a price),
+EVERY case must carry a fixture for that tool, shaped by its output_schema in TOOL
+CONTRACTS, and expected_output must follow from the fixture data alone. Data the
+script reads is never the case input. Example for a Prometheus goal:
+{"input":{},"tool_fixtures":[{"tool":"grafana.query_prometheus","args":{"expr":"max_over_time(temp_celsius[24h])"},"output":[{"labels":{},"value":"31.2"}],"times":1}],"expected_output":{"max":31.2}}
 Cases without expected output or functional assertions are execution smoke checks only.
 Return source="intent". The implementation is intentionally unavailable.
 """

@@ -65,6 +65,11 @@ _LUAU_EXTRA_FORBIDDEN = [
 _LUAU_SIZE_FACTOR = 1.5
 
 
+# Profiles that only read: when generated tests carry no fixtures, one live run
+# stands in for them. Profiles with effects (notification, home) never run live.
+LIVE_SMOKE_PROFILES = frozenset({"transform_only", "readonly_network"})
+
+
 class ValidationPipeline:
     def __init__(self, settings: Settings | None = None):
         self.settings = settings or get_settings()
@@ -157,11 +162,19 @@ class ValidationPipeline:
         return [ValidationCheck(name="syntax", status="passed")]
 
     async def _check_luau_session(self, content, profile, input_schema, output_schema, cases):
-        from ritesmith.runtime.validation_session import LuauValidationSession, preflight
+        from ritesmith.runtime.validation_session import (
+            LuauValidationSession,
+            preflight,
+            test_defect,
+        )
+
+        smoke_input = None  # set when only defective cases ran: run once for real
 
         def evaluate():
+            nonlocal smoke_input
             session = LuauValidationSession(self.settings, profile, input_schema, output_schema)
             test_checks = []
+            defects = []
             try:
                 diagnostics = session.check(content)
                 try:
@@ -174,6 +187,20 @@ class ValidationPipeline:
                     return diagnostics, []
                 for index, spec in enumerate(specs):
                     result, fixture_error, errors = session.execute(content, spec)
+                    if (
+                        fixture_error
+                        and profile in LIVE_SMOKE_PROFILES
+                        and test_defect(spec, session.missing_tool)
+                    ):
+                        defects.append(spec)
+                        test_checks.append(
+                            ValidationCheck(
+                                name=f"test_defect_{index}",
+                                status="warning",
+                                message=f"Test case {index} ignored (no fixture): {fixture_error}",
+                            )
+                        )
+                        continue
                     error = fixture_error or (result.message if not result.ok else None)
                     error = error or ("; ".join(errors) if errors else None)
                     test_checks.append(
@@ -183,16 +210,41 @@ class ValidationPipeline:
                             message=f"Test case {index}: {error}" if error else None,
                         )
                     )
+                if defects and not any(c.status == "passed" for c in test_checks):
+                    smoke_input = defects[0].input or {}
                 return diagnostics, test_checks
             finally:
                 session.close()
 
         diagnostics, test_checks = await asyncio.to_thread(evaluate)
+        if smoke_input is not None:
+            test_checks.append(await self._live_smoke(content, profile, smoke_input, output_schema))
         return (
             await self._check_luau_types(
                 content, profile, input_schema, output_schema, diagnostics=diagnostics
             )
             + test_checks
+        )
+
+    async def _live_smoke(self, content, profile, input_data, output_schema):
+        """Every generated case lacked the data the script reads, so nothing was
+        checked offline. For read-only profiles, run the script once against the
+        real tools: it must finish, honour the output contract and return data."""
+        from ritesmith.runtime.luau import LuauScriptRuntime
+
+        result = await LuauScriptRuntime(self.settings).execute(
+            content, input_data, {}, profile=profile, output_schema=output_schema
+        )
+        if result.error or not result.output:
+            return ValidationCheck(
+                name="smoke_run",
+                status="failed",
+                message=f"Live smoke run: {result.error or 'empty output'}",
+            )
+        return ValidationCheck(
+            name="smoke_run",
+            status="passed",
+            message="certified by one live run (generated tests had no fixtures)",
         )
 
     async def _check_luau_types(
