@@ -32,6 +32,8 @@ async def trama_execute(
     req: TramaExecuteRequest,
     authorization: str = Header(...),
     x_rs_plan: str | None = Header(None),
+    x_rs_mcp_execution: str | None = Header(None),
+    x_rs_mcp_grant: str | None = Header(None),
     service: ExecutionService = Depends(get_execution_service),
     settings: Settings = Depends(get_settings),
 ) -> TramaExecuteResponse:
@@ -78,8 +80,33 @@ async def trama_execute(
                     "accepted": sorted((schema or {}).get("properties", {})),
                 },
             )
+        from ritesmith.runtime.external_mcp_policy import (
+            check_workflow_grant, grant_execution, privileged,
+        )
+
+        needs_grant = privileged(req.capability_name)
+        if needs_grant and x_rs_plan and status not in ("approved", "executing", "persisted"):
+            raise HTTPException(status_code=403, detail="Plan is not authorized to execute")
+        if needs_grant and not check_workflow_grant(
+            settings, x_rs_mcp_execution, x_rs_plan, req.capability_name, x_rs_mcp_grant
+        ):
+            raise HTTPException(status_code=403, detail="External MCP execution grant required")
+        if needs_grant:
+            from sqlalchemy import select
+            from ritesmith.registry.models import Execution as ExecutionORM
+
+            execution = (await service.db.execute(
+                select(ExecutionORM.status, ExecutionORM.plan_id, ExecutionORM.dry_run)
+                .where(ExecutionORM.execution_id == x_rs_mcp_execution)
+            )).one_or_none()
+            if (
+                execution is None or execution.status not in ("running", "waiting")
+                or execution.plan_id != (x_rs_plan or None) or execution.dry_run
+            ):
+                raise HTTPException(status_code=403, detail="External MCP execution is not active")
         try:
-            result = await asyncio.to_thread(invoke_capability, cap.callable, args)
+            with grant_execution({req.capability_name} if needs_grant else set()):
+                result = await asyncio.to_thread(invoke_capability, cap.callable, args)
         except TypeError as e:
             raise HTTPException(
                 status_code=422,
