@@ -70,6 +70,12 @@ async def _lifespan(app: FastAPI):
             f"Invalid RITESMITH_POLICY_DEFAULT={get_settings().policy_default!r}. "
             f"Must be one of: {[v.value for v in PolicyDecisionValue]}"
         )
+    from ritesmith.runtime.providers import (
+        close_external_mcp_providers,
+        initialize_external_mcp_providers,
+    )
+
+    await initialize_external_mcp_providers()
     try:
         async for db in get_db():
             await register_all_providers(db)
@@ -113,6 +119,7 @@ async def _lifespan(app: FastAPI):
         from ritesmith.runtime.luau import shutdown_executor
 
         shutdown_executor()
+        await close_external_mcp_providers()
         log.info("shutdown: disposing DB connection pool")
         from ritesmith.storage.postgres import engine
 
