@@ -1,7 +1,8 @@
+import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +11,32 @@ class CASPProviderConfig(BaseModel):
     resource_types: list[str] = []  # empty = handles all types
     weight: int = 100
     priority: int = 0  # lower = tried first
+
+
+class ExternalMCPConfig(BaseModel):
+    # A server name is separate from its remote tool names; use stable aliases.
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
+    url: str = Field(pattern=r"^https?://")
+    transport: Literal["sse", "streamable_http"] = "sse"
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
+    # remote tool name -> Luau-safe local alias. Explicit opt-in; no wildcard.
+    read_only_tools: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_aliases(self):
+        aliases = list(self.read_only_tools.values())
+        if len(set(aliases)) != len(aliases):
+            raise ValueError("MCP aliases must be unique")
+        for alias in aliases:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", alias):
+                raise ValueError("MCP alias must be a Luau identifier")
+            if alias in {"and", "break", "continue", "do", "else", "elseif", "end", "false",
+                         "for", "function", "if", "in", "local", "nil", "not", "or",
+                         "repeat", "return", "then", "true", "until", "while"}:
+                raise ValueError("MCP alias cannot be a Luau keyword")
+            if len(f"mcp_{self.name}__{alias}") > 64:
+                raise ValueError("MCP exported tool name exceeds 64 characters")
+        return self
 
 
 class Settings(BaseSettings):
@@ -179,6 +206,9 @@ class Settings(BaseSettings):
 
     # CASP re-planning
     casp_max_replan_attempts: int = 2
+
+    # External MCP servers; only explicitly allowlisted read-only tools are bridged.
+    mcp_servers: list[ExternalMCPConfig] = Field(default_factory=list)
 
     # Grafana + Prometheus
     grafana_url: str = "http://localhost:3000"  # RITESMITH_GRAFANA_URL
