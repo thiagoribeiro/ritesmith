@@ -13,6 +13,40 @@ class CASPProviderConfig(BaseModel):
     priority: int = 0  # lower = tried first
 
 
+class ExternalMCPToolPolicy(BaseModel):
+    alias: str
+    effect: Literal["read", "write", "destructive"]
+    profile: Literal[
+        "readonly_network", "sensitive_personal", "notification", "side_effects", "trusted_internal"
+    ]
+    risk_level: Literal["low", "medium", "high", "critical"] | None = None
+    # Explicit, separate permission for the authenticated direct MCP surface.
+    direct: bool = False
+
+    @model_validator(mode="after")
+    def check_policy(self):
+        if self.effect != "read" and self.profile not in (
+            "notification", "side_effects", "trusted_internal"
+        ):
+            raise ValueError("MCP writes require an effectful runtime profile")
+        return self
+
+    @property
+    def risk(self) -> str:
+        order = ["low", "medium", "high", "critical"]
+        floor = (
+            "high" if self.effect == "destructive" or self.profile in (
+                "side_effects", "trusted_internal"
+            ) else "medium" if self.effect == "write" or self.profile != "readonly_network"
+            else "low"
+        )
+        return max(floor, self.risk_level or "low", key=order.index)
+
+    @property
+    def privileged(self) -> bool:
+        return self.effect != "read" or self.risk != "low"
+
+
 class ExternalMCPConfig(BaseModel):
     # A server name is separate from its remote tool names; use stable aliases.
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
@@ -21,10 +55,25 @@ class ExternalMCPConfig(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict, repr=False)
     # remote tool name -> Luau-safe local alias. Explicit opt-in; no wildcard.
     read_only_tools: dict[str, str] = Field(default_factory=dict)
+    tools: dict[str, ExternalMCPToolPolicy] = Field(default_factory=dict)
+
+    @property
+    def policies(self) -> dict[str, ExternalMCPToolPolicy]:
+        return {
+            **{
+                remote: ExternalMCPToolPolicy(
+                    alias=alias, effect="read", profile="readonly_network", direct=True
+                )
+                for remote, alias in self.read_only_tools.items()
+            },
+            **self.tools,
+        }
 
     @model_validator(mode="after")
     def validate_aliases(self):
-        aliases = list(self.read_only_tools.values())
+        if set(self.read_only_tools) & set(self.tools):
+            raise ValueError("MCP tools cannot be configured in both maps")
+        aliases = [policy.alias for policy in self.policies.values()]
         if len(set(aliases)) != len(aliases):
             raise ValueError("MCP aliases must be unique")
         for alias in aliases:
@@ -207,8 +256,11 @@ class Settings(BaseSettings):
     # CASP re-planning
     casp_max_replan_attempts: int = 2
 
-    # External MCP servers; only explicitly allowlisted read-only tools are bridged.
+    # External MCP servers; only explicitly classified tools are bridged.
     mcp_servers: list[ExternalMCPConfig] = Field(default_factory=list)
+    # Service credential required on BOTH SSE endpoints when configured.
+    # Privileged direct MCP calls are disabled without it.
+    mcp_access_token: str | None = Field(default=None, repr=False)
 
     # Grafana + Prometheus
     grafana_url: str = "http://localhost:3000"  # RITESMITH_GRAFANA_URL
