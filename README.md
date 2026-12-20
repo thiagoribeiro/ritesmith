@@ -330,11 +330,10 @@ Active providers are registered in the artifact registry at startup and returned
 
 Register each remote server once. RiteSmith discovers the selected tool contracts at
 startup and makes them available both as direct MCP tools (no generation/model call)
-and as real host functions for scripts, generation probes and workflows. This is an
-opt-in catalog: the deployment must explicitly attest that each selected tool is
-read-only and use least-privilege upstream credentials. MCP annotations are advisory;
-explicit destructive/non-read-only annotations are rejected. It does not automatically
-grant write, private-data or approval capabilities.
+and as real host functions for scripts, generation probes and workflows. This is an opt-in catalog: every selected tool must be classified by the deployment.
+Use least-privilege upstream credentials; MCP annotations are advisory and explicit
+contradictions with the local effect classification are rejected. No discovered
+tool receives permissions automatically.
 
 Example (set on RiteSmith, not in the model prompt):
 
@@ -349,6 +348,59 @@ RITESMITH_MCP_SERVERS='[{
   }
 }]'
 ```
+
+The legacy `read_only_tools` map remains supported. For per-tool authorization use
+`tools` instead (do not configure the same remote name in both maps):
+
+```json
+{
+  "name": "calendar",
+  "url": "http://calendar-mcp:8080/mcp",
+  "transport": "streamable_http",
+  "tools": {
+    "list_events": {
+      "alias": "list_events",
+      "effect": "read",
+      "profile": "sensitive_personal"
+    },
+    "create_event": {
+      "alias": "create_event",
+      "effect": "write",
+      "profile": "side_effects",
+      "direct": true
+    }
+  }
+}
+```
+
+The alias, effect and profile are required; risk has a server-enforced floor
+(sensitive read/notification at least medium, general write/destructive at least
+high; critical is denied), and optional `risk_level` may raise it. `direct` is a
+separate opt-in (default false in the new map). The entire HTTP MCP endpoint now fails closed unless `RITESMITH_MCP_ACCESS_TOKEN` is
+configured. Set the same dedicated service credential in RiteSmith and R2D2 before
+deployment; both SSE connection and message POST must authenticate. Existing
+HTTP MCP clients need this configuration even for reads. Privileged direct calls
+additionally require the tool's explicit `direct` permission. Never put this
+credential in tool arguments. The legacy stdio surface exposes only public reads
+from the imported bridge.
+
+Generation can discover all permitted contracts, but live probes cannot call
+privileged tools. In Luau, use fully qualified `tools.mcp_calendar.create_event(...)`
+references. Validation uses fixtures; approved artifact execution grants only the
+concrete referenced capabilities in its runtime profile, and rejects ungranted
+calls (including computed capability names). Risk is recomputed before execution,
+so a declaration of low risk cannot bypass approval. Privileged legacy Lua calls
+are denied. Approved Trama executions receive capability- and execution-bound
+signed grants on the matching RiteSmith callbacks. The shared Trama credential
+alone cannot invoke privileged imported tools; canceled plans are refused.
+The grants authorize the approved workflow procedure, not each dynamic input.
+No exactly-once external write guarantee is implied.
+
+R2D2 keeps the ordinary `run_script` read-only. For immediate complex effects
+the text agent can prepare a script without executing it, then use the existing
+version approval path after explicit confirmation. Imported direct privileged
+tools also require text-channel confirmation; they are not automatically added to
+voice. Voice still has the previously authorized public read-only path.
 
 Use the upstream tool names as keys; values are stable Luau-safe aliases. For a
 Streamable HTTP endpoint use `"transport":"streamable_http"`. Optional `headers`
@@ -375,8 +427,10 @@ the corresponding legacy entry under R2D2's `mcp_servers`; one integration is th
 configured in RiteSmith. Keep the original native Grafana provider available until
 existing scripts have been migrated, since its names and result contracts differ.
 The direct voice allowlist controls tool exposure, not a per-caller sandbox ACL:
-the existing `run_script` read-only profile can invoke all imported read-only
-capabilities. Only import tools that every caller of that profile may use.
+the existing `run_script` read-only profile can invoke public reads in that profile.
+Only import tools that every caller of each profile may use. The service credential,
+tool grants, profiles and text confirmation do not constitute per-user identity or
+a multi-tenant authorization system.
 Do not expose the bridge through publicly accessible MCP endpoints or allowlist
 tools returning sensitive data for less-trusted callers.
 
