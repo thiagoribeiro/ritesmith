@@ -74,6 +74,12 @@ class PolicyEngine:
                 reason="Shell script execution is never permitted",
             )
 
+        if operation == "execute" and risk_level == RiskLevel.critical:
+            return PolicyDecision(
+                decision=PolicyDecisionValue.deny,
+                reason="Critical risk artifacts cannot be executed",
+            )
+
         if operation == "execute" and certification == "nonstrict":
             return PolicyDecision(
                 decision=PolicyDecisionValue.require_approval,
@@ -81,11 +87,6 @@ class PolicyEngine:
             )
 
         if operation == "execute":
-            if risk_level == RiskLevel.critical:
-                return PolicyDecision(
-                    decision=PolicyDecisionValue.deny,
-                    reason="Critical risk artifacts cannot be executed",
-                )
             if risk_level == RiskLevel.high:
                 return PolicyDecision(
                     decision=PolicyDecisionValue.require_approval,
