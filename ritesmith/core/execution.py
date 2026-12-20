@@ -130,10 +130,16 @@ class ExecutionService:
             artifact_orm.artifact_type, "lua"
         )
         version_meta = version_orm.metadata_ if isinstance(version_orm.metadata_, dict) else {}
+        from ritesmith.runtime.external_mcp_policy import risk_floor, script_grants, workflow_grants
+
+        grants = (
+            workflow_grants(version_orm.content) if artifact_orm.artifact_type == "trama_workflow"
+            else script_grants(version_orm.content, version_meta.get("runtime_profile", "transform_only"))
+        )
         policy_req = PolicyEvaluationRequest(
             operation="execute",
             artifact_type=artifact_orm.artifact_type,
-            risk_level=version_orm.risk_level or "low",
+            risk_level=risk_floor(grants, version_orm.risk_level or "low"),
             runtime_profile=version_meta.get("runtime_profile"),
             manual=version_meta.get("source") == "manual",
             certification=version_meta.get("certification"),
@@ -202,15 +208,21 @@ class ExecutionService:
 
         try:
             if artifact_orm.artifact_type == "trama_workflow":
-                await self._run_workflow(exec_orm, version_orm.content, req.input)
+                if exec_orm.dry_run:
+                    exec_orm.status = ExecutionStatus.succeeded
+                    exec_orm.output_json = {"dry_run": True, "message": "Dry run — workflow not delegated"}
+                    exec_orm.finished_at = datetime.now(UTC)
+                else:
+                    await self._run_workflow(exec_orm, version_orm.content, req.input)
             else:
                 profile = (version_orm.metadata_ or {}).get("runtime_profile", "transform_only")
+                # Legacy Lua validation lacks fixture isolation. Only Luau may
+                # receive privileged external script grants.
                 await self._run_lua(
-                    exec_orm,
-                    version_orm,
-                    req.input,
+                    exec_orm, version_orm, req.input,
                     profile=profile,
                     artifact_type=artifact_orm.artifact_type,
+                    external_grants=grants if artifact_orm.artifact_type == "luau_script" else set(),
                 )
         except Exception as e:
             exec_orm.status = ExecutionStatus.failed
@@ -263,6 +275,7 @@ class ExecutionService:
         input_data: dict | None,
         profile: str = "transform_only",
         artifact_type: str = "lua_script",
+        external_grants: set[str] | None = None,
     ) -> None:
         if exec_orm.dry_run:
             exec_orm.status = ExecutionStatus.succeeded
@@ -270,13 +283,17 @@ class ExecutionService:
             exec_orm.finished_at = datetime.now(UTC)
             return
 
-        result = await self._script_runtime(artifact_type).execute(
-            content=version_orm.content,
-            input_data=input_data or {},
-            context={},
-            output_schema=version_orm.output_schema,
-            profile=profile,
-        )
+        from ritesmith.runtime.external_mcp_policy import grant_execution
+
+        # Scope the grant to this invocation, not subsequent repair, tests or regeneration.
+        with grant_execution(external_grants or set()):
+            result = await self._script_runtime(artifact_type).execute(
+                content=version_orm.content,
+                input_data=input_data or {},
+                context={},
+                output_schema=version_orm.output_schema,
+                profile=profile,
+            )
 
         if result.timed_out:
             exec_orm.status = ExecutionStatus.failed
@@ -545,15 +562,24 @@ class ExecutionService:
 
         if self.settings.trama_token:
             content = content.replace("__TRAMA_TOKEN__", self.settings.trama_token)
-        if self.settings.public_url:
-            content = content.replace("__RS_BASE_URL__", self.settings.public_url)
+        content = content.replace("__RS_BASE_URL__", self.settings.public_url or "http://ritesmith:8081")
         content = content.replace("__RS_PLAN_ID__", exec_orm.plan_id or "")
         try:
             definition = json.loads(content)
         except Exception:
             definition = content
-        if isinstance(definition, dict) and exec_orm.plan_id:
-            definition = _bind_to_plan(definition, exec_orm.plan_id, self.settings.public_url)
+        if isinstance(definition, dict):
+            if exec_orm.plan_id:
+                definition = _bind_to_plan(definition, exec_orm.plan_id, self.settings.public_url)
+            from ritesmith.runtime.external_mcp_policy import bind_workflow_grants, workflow_grants
+
+            if workflow_grants(definition):
+                # The first Trama callback may arrive before delegate() returns.
+                # Publish the policy-authorized running execution before issuing its grants.
+                await self.db.commit()
+            definition = bind_workflow_grants(
+                definition, self.settings, exec_orm.execution_id, exec_orm.plan_id
+            )
 
         if self.settings.workflow_delegation_enabled and self.settings.workflow_engine_url:
             from ritesmith.core.delegation import DelegationService
