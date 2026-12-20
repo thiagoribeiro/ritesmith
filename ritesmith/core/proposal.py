@@ -160,7 +160,7 @@ async def prepare_proposal(
     return (proposal, stats), recall, None
 
 
-async def _agent_proposal(db, llm, settings, kwargs, audit, recall, plan_id=None):
+async def _agent_proposal(db, llm, settings, kwargs, audit, recall, plan_id=None, *, script_only=False):
     """Tool-using generation; tests come from the model's own check_script runs."""
     from ritesmith.llm.agent_loop import AgentGeneration
 
@@ -169,9 +169,10 @@ async def _agent_proposal(db, llm, settings, kwargs, audit, recall, plan_id=None
         capabilities=kwargs["available_capabilities"],
         profile=kwargs["profile"],
         language=kwargs["language"],
+        script_only=script_only,
     )
     try:
-        with stage("proposal", "mixed"):
+        with stage("proposal", "luau_script" if script_only else "mixed"):
             proposal, stats = await agent.run(
                 goal=kwargs["goal"],
                 constraints=kwargs["constraints"],
