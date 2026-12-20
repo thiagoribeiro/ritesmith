@@ -1,0 +1,117 @@
+"""Runtime-only grants for explicitly classified external MCP capabilities.
+
+A declaration, tool discovery result, script input or workflow body is not a grant.
+Only approved execution, authenticated direct calls and signed Trama callbacks
+may set the context. Contexts default empty in planners and validation workers.
+"""
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import json
+import re
+
+execution_grants: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "external_mcp_execution_grants", default=frozenset()
+)
+direct_authenticated: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "external_mcp_direct_authenticated", default=False
+)
+_RISK = ["low", "medium", "high", "critical"]
+_REFERENCE = re.compile(r"(?<![\w.])(?:tools\.)?(mcp_[A-Za-z0-9_]+\.[A-Za-z_][A-Za-z0-9_]*)")
+
+
+@contextlib.contextmanager
+def grant_execution(names):
+    token = execution_grants.set(frozenset(names))
+    try:
+        yield
+    finally:
+        execution_grants.reset(token)
+
+
+def policy_for(name):
+    from ritesmith.runtime.providers import provider_for
+    from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
+
+    provider = provider_for(name.split(".", 1)[0])
+    return provider.policy_for(name) if isinstance(provider, ExternalMCPProvider) else None
+
+
+def privileged(name):
+    policy = policy_for(name)
+    return policy is not None and policy.privileged
+
+
+def risk_floor(names, declared="low"):
+    risks = [declared if declared in _RISK else "low"]
+    risks.extend(policy.risk for name in names if (policy := policy_for(name)) is not None)
+    return max(risks, key=_RISK.index)
+
+
+def script_grants(content, profile):
+    from ritesmith.runtime.host_functions import get_functions_for_profile
+
+    allowed = get_functions_for_profile(profile)
+    # Privileged references must be fully qualified. A computed/indirect name
+    # that evades this scan receives NO grant and is denied at the call boundary.
+    return {
+        name for name in _REFERENCE.findall(content or "")
+        if name in allowed and privileged(name)
+    }
+
+
+def external_requests(value):
+    """Find concrete Trama capability requests, including compensation steps."""
+    if isinstance(value, dict):
+        body = value.get("body")
+        if (
+            "/trama/execute" in str(value.get("url", ""))
+            and isinstance(body, dict)
+            and isinstance(body.get("capability_name"), str)
+            and privileged(body["capability_name"])
+        ):
+            yield value, body["capability_name"]
+        for child in value.values():
+            yield from external_requests(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from external_requests(child)
+
+
+def workflow_grants(definition):
+    if isinstance(definition, str):
+        try:
+            definition = json.loads(definition)
+        except ValueError:
+            return set()
+    return {name for _, name in external_requests(definition)}
+
+
+def _grant_key(execution_id, plan_id, name):
+    return f"external-mcp:{execution_id}:{plan_id or ''}:{name}"
+
+
+def bind_workflow_grants(definition, settings, execution_id, plan_id):
+    from ritesmith.core.approval import issue_approval_token
+
+    endpoint = (settings.public_url or "http://ritesmith:8081").rstrip("/") + "/trama/execute"
+    for request, name in external_requests(definition):
+        if request.get("url") != endpoint:
+            raise PermissionError("Refusing to send an external MCP grant to another endpoint")
+        headers = request.setdefault("headers", {})
+        headers["X-RS-MCP-Execution"] = execution_id
+        headers["X-RS-MCP-Grant"] = issue_approval_token(
+            settings, _grant_key(execution_id, plan_id, name), 1
+        )
+        if plan_id:
+            headers["X-RS-Plan"] = plan_id
+    return definition
+
+
+def check_workflow_grant(settings, execution_id, plan_id, name, token):
+    from ritesmith.core.approval import verify_approval_token
+
+    return bool(execution_id and token and verify_approval_token(
+        settings, _grant_key(execution_id, plan_id, name), 1, token
+    ))
