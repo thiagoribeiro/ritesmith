@@ -13,7 +13,6 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any
 
 from ritesmith.config import ExternalMCPConfig
 from ritesmith.plugin_api import HostFunctionDef, MCPToolDef, ToolProvider
