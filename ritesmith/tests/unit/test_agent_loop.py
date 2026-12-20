@@ -459,13 +459,22 @@ async def test_script_only_agent_never_exposes_or_accepts_workflow_tools():
     gen, _ = agent([])
     gen.script_only = True
     tools = {tool["name"]: tool for tool in _response_tools(True)}
-    assert {"find_capabilities", "get_contracts", "try_capability", "check_script", "submit"} <= tools.keys()
+    assert {
+        "find_capabilities",
+        "get_contracts",
+        "try_capability",
+        "check_script",
+        "submit",
+    } <= tools.keys()
     assert not {"use_template", "validate_workflow", "simulate_workflow"} & tools.keys()
     assert tools["submit"]["parameters"]["properties"]["kind"]["enum"] == ["script", "refuse"]
     for kind in ("workflow", "template"):
         proposal, error = await gen._submit({"kind": kind}, "query metrics")
         assert proposal is None and not error["ok"]
     assert not (await gen._dispatch("use_template", {}))["ok"]
-    assert "workflow" in next(
-        t for t in _response_tools() if t["name"] == "submit"
-    )["parameters"]["properties"]["kind"]["enum"]
+    assert (
+        "workflow"
+        in next(t for t in _response_tools() if t["name"] == "submit")["parameters"]["properties"][
+            "kind"
+        ]["enum"]
+    )

@@ -2,8 +2,10 @@ import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from ritesmith.schemas.artifact import RiskLevel
 
 
 class CASPProviderConfig(BaseModel):
@@ -14,6 +16,8 @@ class CASPProviderConfig(BaseModel):
 
 
 class ExternalMCPToolPolicy(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     alias: str
     effect: Literal["read", "write", "destructive"]
     profile: Literal[
@@ -26,18 +30,21 @@ class ExternalMCPToolPolicy(BaseModel):
     @model_validator(mode="after")
     def check_policy(self):
         if self.effect != "read" and self.profile not in (
-            "notification", "side_effects", "trusted_internal"
+            "notification",
+            "side_effects",
+            "trusted_internal",
         ):
             raise ValueError("MCP writes require an effectful runtime profile")
         return self
 
     @property
     def risk(self) -> str:
-        order = ["low", "medium", "high", "critical"]
+        order = tuple(RiskLevel)
         floor = (
-            "high" if self.effect == "destructive" or self.profile in (
-                "side_effects", "trusted_internal"
-            ) else "medium" if self.effect == "write" or self.profile != "readonly_network"
+            "high"
+            if self.effect == "destructive" or self.profile in ("side_effects", "trusted_internal")
+            else "medium"
+            if self.effect == "write" or self.profile != "readonly_network"
             else "low"
         )
         return max(floor, self.risk_level or "low", key=order.index)
@@ -79,9 +86,30 @@ class ExternalMCPConfig(BaseModel):
         for alias in aliases:
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", alias):
                 raise ValueError("MCP alias must be a Luau identifier")
-            if alias in {"and", "break", "continue", "do", "else", "elseif", "end", "false",
-                         "for", "function", "if", "in", "local", "nil", "not", "or",
-                         "repeat", "return", "then", "true", "until", "while"}:
+            if alias in {
+                "and",
+                "break",
+                "continue",
+                "do",
+                "else",
+                "elseif",
+                "end",
+                "false",
+                "for",
+                "function",
+                "if",
+                "in",
+                "local",
+                "nil",
+                "not",
+                "or",
+                "repeat",
+                "return",
+                "then",
+                "true",
+                "until",
+                "while",
+            }:
                 raise ValueError("MCP alias cannot be a Luau keyword")
             if len(f"mcp_{self.name}__{alias}") > 64:
                 raise ValueError("MCP exported tool name exceeds 64 characters")

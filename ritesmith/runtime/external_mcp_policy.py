@@ -4,6 +4,7 @@ A declaration, tool discovery result, script input or workflow body is not a gra
 Only approved execution, authenticated direct calls and signed Trama callbacks
 may set the context. Contexts default empty in planners and validation workers.
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -11,13 +12,15 @@ import contextvars
 import json
 import re
 
+from ritesmith.schemas.artifact import RiskLevel
+
 execution_grants: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "external_mcp_execution_grants", default=frozenset()
 )
 direct_authenticated: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "external_mcp_direct_authenticated", default=False
 )
-_RISK = ["low", "medium", "high", "critical"]
+_RISK = tuple(RiskLevel)
 _REFERENCE = re.compile(r"(?<![\w.])(?:tools\.)?(mcp_[A-Za-z0-9_]+\.[A-Za-z_][A-Za-z0-9_]*)")
 
 
@@ -50,14 +53,17 @@ def risk_floor(names, declared="low"):
 
 
 def script_grants(content, profile):
-    from ritesmith.runtime.host_functions import get_functions_for_profile
+    from ritesmith.runtime.host_functions import PROFILES
 
-    allowed = get_functions_for_profile(profile)
+    allowed = PROFILES.get(profile, {"transform_only"})
     # Privileged references must be fully qualified. A computed/indirect name
     # that evades this scan receives NO grant and is denied at the call boundary.
     return {
-        name for name in _REFERENCE.findall(content or "")
-        if name in allowed and privileged(name)
+        name
+        for name in _REFERENCE.findall(content or "")
+        if (policy := policy_for(name)) is not None
+        and policy.profile in allowed
+        and policy.privileged
     }
 
 
@@ -112,6 +118,8 @@ def bind_workflow_grants(definition, settings, execution_id, plan_id):
 def check_workflow_grant(settings, execution_id, plan_id, name, token):
     from ritesmith.core.approval import verify_approval_token
 
-    return bool(execution_id and token and verify_approval_token(
-        settings, _grant_key(execution_id, plan_id, name), 1, token
-    ))
+    return bool(
+        execution_id
+        and token
+        and verify_approval_token(settings, _grant_key(execution_id, plan_id, name), 1, token)
+    )

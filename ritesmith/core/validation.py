@@ -93,10 +93,13 @@ class ValidationPipeline:
             from ritesmith.runtime.external_mcp_policy import script_grants
 
             if script_grants(content, profile):
-                checks.append(ValidationCheck(
-                    name="external_mcp_effects_require_luau", status="failed",
-                    message="Privileged MCP tools require Luau and fixture-based validation",
-                ))
+                checks.append(
+                    ValidationCheck(
+                        name="external_mcp_effects_require_luau",
+                        status="failed",
+                        message="Privileged MCP tools require Luau and fixture-based validation",
+                    )
+                )
             checks.extend(self._check_syntax(content))
             checks.extend(self._check_forbidden_tokens(content))
             checks.extend(self._check_size(content, constraints))

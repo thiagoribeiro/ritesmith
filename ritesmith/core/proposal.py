@@ -160,7 +160,9 @@ async def prepare_proposal(
     return (proposal, stats), recall, None
 
 
-async def _agent_proposal(db, llm, settings, kwargs, audit, recall, plan_id=None, *, script_only=False):
+async def _agent_proposal(
+    db, llm, settings, kwargs, audit, recall, plan_id=None, *, script_only=False
+):
     """Tool-using generation; tests come from the model's own check_script runs."""
     from ritesmith.llm.agent_loop import AgentGeneration
 

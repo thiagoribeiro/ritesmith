@@ -204,14 +204,23 @@ def _load_providers() -> None:
 _load_providers()
 
 
+_registry_revision = 0
+
+
+def registry_revision() -> int:
+    return _registry_revision
+
+
 def refresh_provider_functions(provider) -> None:
     """Late-discovered provider contracts must enter the same host registry."""
+    global _registry_revision
     prefix = provider.namespace + "."
     for name in list(_REGISTRY):
         if name.startswith(prefix):
             del _REGISTRY[name]
     if provider.is_available():
         _REGISTRY.update(provider.lua_functions())
+    _registry_revision += 1
 
 
 def get_capability(name: str) -> HostFunctionDef | None:

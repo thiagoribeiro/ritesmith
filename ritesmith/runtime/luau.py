@@ -35,7 +35,7 @@ import jsonschema
 from ritesmith.config import Settings, get_settings
 from ritesmith.observability.metrics import lua_timeout_total
 from ritesmith.runtime.base import RuntimeResult
-from ritesmith.runtime.host_functions import get_functions_for_profile
+from ritesmith.runtime.host_functions import get_functions_for_profile, registry_revision
 
 log = logging.getLogger(__name__)
 
@@ -416,7 +416,11 @@ def shutdown_executor() -> None:
 
 
 def _pooled_runtime(profile: str, cpu_time_ms: int, memory_mb: float):
-    pool = _local.__dict__.setdefault("runtimes", {})
+    revision = registry_revision()
+    if getattr(_local, "registry_revision", None) != revision:
+        _local.runtimes = {}
+        _local.registry_revision = revision
+    pool = _local.runtimes
     key = (profile, cpu_time_ms, memory_mb)
     rt = pool.get(key)
     if rt is None:
@@ -473,7 +477,8 @@ class _RuntimePool:
     """Sealed runtimes per (profile, timeout, memory), reused across executions. A runtime
     runs one execution at a time, so each in-flight execution takes one from the free list."""
 
-    def __init__(self, max_concurrency: int):
+    def __init__(self, max_concurrency: int, revision: int):
+        self.revision = revision
         self.slots = asyncio.Semaphore(max_concurrency)
         self.free: dict[tuple, list] = {}
 
@@ -493,9 +498,10 @@ _io_executor_lock = threading.Lock()
 
 
 def _pool_for(loop: asyncio.AbstractEventLoop) -> _RuntimePool:
+    revision = registry_revision()
     pool = _pools.get(loop)
-    if pool is None:
-        pool = _pools[loop] = _RuntimePool(get_settings().luau_max_concurrency)
+    if pool is None or pool.revision != revision:
+        pool = _pools[loop] = _RuntimePool(get_settings().luau_max_concurrency, revision)
     return pool
 
 
@@ -538,7 +544,9 @@ async def _call_tool(rt, call, loop) -> tuple[bool, object]:
             "TypeError: tools take a single table of named arguments, e.g. tools.ns.fn({ x = 1 })"
         )
     timeout_ms = get_settings().luau_tool_timeout_ms
-    fut = loop.run_in_executor(_get_io_executor(), contextvars.copy_context().run, _invoke, fn, positional, args)
+    fut = loop.run_in_executor(
+        _get_io_executor(), contextvars.copy_context().run, _invoke, fn, positional, args
+    )
     try:
         if timeout_ms and timeout_ms > 0:
             return True, await asyncio.wait_for(fut, timeout_ms / 1000)

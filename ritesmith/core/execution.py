@@ -133,8 +133,11 @@ class ExecutionService:
         from ritesmith.runtime.external_mcp_policy import risk_floor, script_grants, workflow_grants
 
         grants = (
-            workflow_grants(version_orm.content) if artifact_orm.artifact_type == "trama_workflow"
-            else script_grants(version_orm.content, version_meta.get("runtime_profile", "transform_only"))
+            workflow_grants(version_orm.content)
+            if artifact_orm.artifact_type == "trama_workflow"
+            else script_grants(
+                version_orm.content, version_meta.get("runtime_profile", "transform_only")
+            )
         )
         policy_req = PolicyEvaluationRequest(
             operation="execute",
@@ -210,7 +213,10 @@ class ExecutionService:
             if artifact_orm.artifact_type == "trama_workflow":
                 if exec_orm.dry_run:
                     exec_orm.status = ExecutionStatus.succeeded
-                    exec_orm.output_json = {"dry_run": True, "message": "Dry run — workflow not delegated"}
+                    exec_orm.output_json = {
+                        "dry_run": True,
+                        "message": "Dry run — workflow not delegated",
+                    }
                     exec_orm.finished_at = datetime.now(UTC)
                 else:
                     await self._run_workflow(exec_orm, version_orm.content, req.input)
@@ -219,10 +225,14 @@ class ExecutionService:
                 # Legacy Lua validation lacks fixture isolation. Only Luau may
                 # receive privileged external script grants.
                 await self._run_lua(
-                    exec_orm, version_orm, req.input,
+                    exec_orm,
+                    version_orm,
+                    req.input,
                     profile=profile,
                     artifact_type=artifact_orm.artifact_type,
-                    external_grants=grants if artifact_orm.artifact_type == "luau_script" else set(),
+                    external_grants=grants
+                    if artifact_orm.artifact_type == "luau_script"
+                    else set(),
                 )
         except Exception as e:
             exec_orm.status = ExecutionStatus.failed
@@ -562,7 +572,9 @@ class ExecutionService:
 
         if self.settings.trama_token:
             content = content.replace("__TRAMA_TOKEN__", self.settings.trama_token)
-        content = content.replace("__RS_BASE_URL__", self.settings.public_url or "http://ritesmith:8081")
+        content = content.replace(
+            "__RS_BASE_URL__", self.settings.public_url or "http://ritesmith:8081"
+        )
         content = content.replace("__RS_PLAN_ID__", exec_orm.plan_id or "")
         try:
             definition = json.loads(content)

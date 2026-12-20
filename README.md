@@ -377,7 +377,7 @@ The alias, effect and profile are required; risk has a server-enforced floor
 (sensitive read/notification at least medium, general write/destructive at least
 high; critical is denied), and optional `risk_level` may raise it. `direct` is a
 separate opt-in (default false in the new map). The entire HTTP MCP endpoint now fails closed unless `RITESMITH_MCP_ACCESS_TOKEN` is
-configured. Set the same dedicated service credential in RiteSmith and R2D2 before
+configured. Set the same dedicated service credential in RiteSmith and the agent client before
 deployment; both SSE connection and message POST must authenticate. Existing
 HTTP MCP clients need this configuration even for reads. Privileged direct calls
 additionally require the tool's explicit `direct` permission. Never put this
@@ -396,7 +396,7 @@ alone cannot invoke privileged imported tools; canceled plans are refused.
 The grants authorize the approved workflow procedure, not each dynamic input.
 No exactly-once external write guarantee is implied.
 
-R2D2 keeps the ordinary `run_script` read-only. For immediate complex effects
+the agent client keeps the ordinary `run_script` read-only. For immediate complex effects
 the text agent can prepare a script without executing it, then use the existing
 version approval path after explicit confirmation. Imported direct privileged
 tools also require text-channel confirmation; they are not automatically added to
@@ -414,16 +414,17 @@ upstream credentials are not per-user.
 | Direct MCP | `mcp_grafana__query_prometheus` (same discovered input schema) |
 | Script / generation probe / workflow | `mcp_grafana.query_prometheus` (`tools.mcp_grafana.query_prometheus({...})` in Luau) |
 
-Both return `{data, text}`: structured MCP data when present, otherwise parsed
-JSON from a single text item or text itself; `text` keeps the original text items.
+Both return `{data}`: structured MCP data when present, otherwise parsed JSON
+from a single text item, plain text, or a list of text items. The bridge deliberately
+does not duplicate the payload as raw text.
 Media-only results are not supported by this JSON bridge. Upstream errors fail the
 call, and the response size is bounded. One upstream client session per configured
 server is reused across both paths. Isolated script validators receive the
 discovered contracts and use fixtures, not live MCP calls.
 
-For R2D2, put the exported direct names in `ritesmith.direct_tools`, and explicitly
+In the agent client, put the exported direct names in `ritesmith.direct_tools`, and explicitly
 select the subset for voice in `ritesmith.voice_direct_tools`. After testing, remove
-the corresponding legacy entry under R2D2's `mcp_servers`; one integration is then
+the corresponding legacy entry under the agent client's `mcp_servers`; one integration is then
 configured in RiteSmith. Keep the original native Grafana provider available until
 existing scripts have been migrated, since its names and result contracts differ.
 The direct voice allowlist controls tool exposure, not a per-caller sandbox ACL:

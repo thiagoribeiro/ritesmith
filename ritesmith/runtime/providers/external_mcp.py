@@ -16,6 +16,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 from ritesmith.config import ExternalMCPConfig, get_settings
 from ritesmith.plugin_api import HostFunctionDef, MCPToolDef, ToolProvider
+from ritesmith.schemas.artifact import RiskLevel
 
 log = logging.getLogger(__name__)
 _MAX_PAGES = 20
@@ -41,9 +42,7 @@ class RemoteMCP:
         if self.config.transport == "sse":
             from mcp.client.sse import sse_client
 
-            transport = sse_client(
-                self.config.url, headers=self.config.headers, timeout=5
-            )
+            transport = sse_client(self.config.url, headers=self.config.headers, timeout=5)
         else:
             from mcp.client.streamable_http import streamablehttp_client
 
@@ -51,12 +50,14 @@ class RemoteMCP:
                 self.config.url, headers=self.config.headers, timeout=5
             )
         try:
-            async with transport as streams:
-                async with ClientSession(streams[0], streams[1]) as session:
-                    await asyncio.wait_for(session.initialize(), timeout=8)
-                    self._session = session
-                    self._ready.set()
-                    await self._stop.wait()
+            async with (
+                transport as streams,
+                ClientSession(streams[0], streams[1]) as session,
+            ):
+                await asyncio.wait_for(session.initialize(), timeout=8)
+                self._session = session
+                self._ready.set()
+                await self._stop.wait()
         finally:
             self._session = None
             self._ready.set()
@@ -131,11 +132,13 @@ class RemoteMCP:
 def _result_data(result) -> dict:
     if result.isError:
         raise RuntimeError("Upstream MCP tool returned an error")
-    texts = [item.text for item in result.content if item.type == "text"]
     data = getattr(result, "structuredContent", None)
     if data is None:
+        texts = [item.text for item in result.content if item.type == "text"]
         if not texts:
             raise RuntimeError("MCP tool returned no text or structured data")
+        if sum(len(item.encode("utf-8")) for item in texts) > _MAX_RESULT_BYTES:
+            raise RuntimeError("MCP tool result exceeds size limit")
         if len(texts) == 1:
             try:
                 data = json.loads(texts[0])
@@ -143,9 +146,13 @@ def _result_data(result) -> dict:
                 data = texts[0]
         else:
             data = texts
-    output = {"data": data, "text": texts}
-    if len(json.dumps(output, ensure_ascii=False).encode()) > _MAX_RESULT_BYTES:
-        raise RuntimeError("MCP tool result exceeds size limit")
+    output = {"data": data}
+    # Incremental size accounting, without assembling an entire duplicate JSON buffer.
+    size = 0
+    for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(output):
+        size += len(chunk.encode("utf-8"))
+        if size > _MAX_RESULT_BYTES:
+            raise RuntimeError("MCP tool result exceeds size limit")
     return output
 
 
@@ -159,14 +166,18 @@ class ExternalMCPProvider(ToolProvider):
         self.namespace = f"mcp_{config.name}"
         self.client = RemoteMCP(config)
         self._contracts: dict[str, dict] = {}
-        self._policies = {policy.alias: policy for policy in config.policies.values()}
+        self._remote_policies = config.policies
+        self._policies = {policy.alias: policy for policy in self._remote_policies.values()}
+        self._remote_names = {
+            policy.alias: remote for remote, policy in self._remote_policies.items()
+        }
         self._contract_only = False
 
     def discover(self):
         """Only locally configured tools enter the registry; annotations cannot grant access."""
         contracts = {}
         for tool in self.client.list_tools():
-            policy = self.config.policies.get(tool.name)
+            policy = self._remote_policies.get(tool.name)
             if policy is None:
                 continue
             alias = policy.alias
@@ -187,9 +198,8 @@ class ExternalMCPProvider(ToolProvider):
                     "type": "object",
                     "properties": {
                         "data": getattr(tool, "outputSchema", None) or {},
-                        "text": {"type": "array", "items": {"type": "string"}},
                     },
-                    "required": ["data", "text"],
+                    "required": ["data"],
                 },
             }
         self._contracts = contracts
@@ -222,8 +232,7 @@ class ExternalMCPProvider(ToolProvider):
             raise PermissionError("Critical external MCP capability denied")
         if policy.privileged and f"{self.namespace}.{alias}" not in execution_grants.get():
             raise PermissionError("External MCP capability requires execution authorization")
-        remote = next(name for name, value in self.config.policies.items() if value.alias == alias)
-        return _result_data(self.client.call(remote, args))
+        return _result_data(self.client.call(self._remote_names[alias], args))
 
     def _host_callable(self, alias: str):
         def invoke(**args):
@@ -237,7 +246,11 @@ class ExternalMCPProvider(ToolProvider):
 
             policy = self._policies[alias]
             if policy.privileged:
-                if not policy.direct or not get_settings().mcp_access_token or not direct_authenticated.get():
+                if (
+                    not policy.direct
+                    or not get_settings().mcp_access_token
+                    or not direct_authenticated.get()
+                ):
                     raise PermissionError("Privileged direct MCP call is not authorized")
                 with grant_execution({f"{self.namespace}.{alias}"}):
                     return await asyncio.to_thread(self._invoke, alias, args)
@@ -300,7 +313,7 @@ class ExternalMCPProvider(ToolProvider):
             manifest["side_effects"] = next(iter(effects)) if len(effects) == 1 else "mixed"
             manifest["risk_level"] = max(
                 (p["risk_level"] for p in policies.values()),
-                key=["low", "medium", "high", "critical"].index,
+                key=tuple(RiskLevel).index,
             )
         return manifest
 

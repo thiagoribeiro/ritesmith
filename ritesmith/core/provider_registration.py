@@ -76,7 +76,11 @@ async def register_all_providers(db: AsyncSession) -> None:
                         )
                         .on_conflict_do_update(
                             index_elements=["capability_id"],
-                            set_={"status": "available", "risk_level": cap.get("risk_level", "low"), **contract},
+                            set_={
+                                "status": "available",
+                                "risk_level": cap.get("risk_level", "low"),
+                                **contract,
+                            },
                         )
                     )
                     await db.execute(cap_stmt)

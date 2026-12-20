@@ -19,8 +19,12 @@ def _provider():
     schema = {"type": "object", "properties": {"expr": {"type": "string"}}, "required": ["expr"]}
     provider.client = Mock()
     provider.client.list_tools.return_value = [
-        Tool(name="query-prometheus", description="Query metrics", inputSchema=schema,
-             annotations=ToolAnnotations(readOnlyHint=True)),
+        Tool(
+            name="query-prometheus",
+            description="Query metrics",
+            inputSchema=schema,
+            annotations=ToolAnnotations(readOnlyHint=True),
+        ),
         Tool(name="write", inputSchema=schema, annotations=ToolAnnotations(destructiveHint=True)),
         Tool(name="not-allowlisted", inputSchema=schema),
     ]
@@ -39,7 +43,7 @@ def test_external_mcp_dual_surface():
     assert host.profile == "readonly_network"
     assert direct.name == "mcp_metrics__query"
     assert direct.input_schema == host.input_schema
-    result = {"data": {"value": 42}, "text": ['{"value":42}']}
+    result = {"data": {"value": 42}}
     assert host.callable(expr="up") == result
     assert asyncio.run(direct.fn(expr="up")) == result
     assert provider.client.call.call_count == 2
@@ -48,19 +52,19 @@ def test_external_mcp_dual_surface():
 
 def test_structured_content_and_worker_contract_only():
     provider = _provider()
-    provider.client.call.return_value = CallToolResult(
-        content=[], structuredContent={"value": 9}
-    )
+    provider.client.call.return_value = CallToolResult(content=[], structuredContent={"value": 9})
     host = provider.lua_functions()["mcp_metrics.query"]
-    assert host.callable(expr="up") == {"data": {"value": 9}, "text": []}
-    provider.hydrate({
-        host.name: {
-            "description": host.description,
-            "input_schema": host.input_schema,
-            "output_schema": host.output_schema,
-        },
-        "mcp_metrics.unconfigured": {},
-    })
+    assert host.callable(expr="up") == {"data": {"value": 9}}
+    provider.hydrate(
+        {
+            host.name: {
+                "description": host.description,
+                "input_schema": host.input_schema,
+                "output_schema": host.output_schema,
+            },
+            "mcp_metrics.unconfigured": {},
+        }
+    )
     assert set(provider.lua_functions()) == {host.name}
     try:
         provider.lua_functions()[host.name].callable(expr="up")
@@ -94,22 +98,34 @@ def test_privileged_external_mcp_requires_runtime_grant_and_direct_auth():
         url="http://mcp.example/sse",
         tools={
             "create": {
-                "alias": "create", "effect": "write", "profile": "side_effects",
-                "direct": True, "risk_level": "low",
+                "alias": "create",
+                "effect": "write",
+                "profile": "side_effects",
+                "direct": True,
+                "risk_level": "low",
             },
             "delete": {
-                "alias": "delete", "effect": "destructive", "profile": "side_effects",
-                "risk_level": "critical", "direct": True,
+                "alias": "delete",
+                "effect": "destructive",
+                "profile": "side_effects",
+                "risk_level": "critical",
+                "direct": True,
             },
         },
     )
     provider = ExternalMCPProvider(cfg)
     provider.client = Mock()
     provider.client.list_tools.return_value = [
-        Tool(name="create", inputSchema={"type": "object"},
-             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False)),
-        Tool(name="delete", inputSchema={"type": "object"},
-             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True)),
+        Tool(
+            name="create",
+            inputSchema={"type": "object"},
+            annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False),
+        ),
+        Tool(
+            name="delete",
+            inputSchema={"type": "object"},
+            annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
+        ),
     ]
     provider.client.call.return_value = CallToolResult(
         content=[TextContent(type="text", text='{"ok":true}')]
@@ -134,11 +150,15 @@ def test_privileged_external_mcp_requires_runtime_grant_and_direct_auth():
             pass
         else:
             raise AssertionError("critical effects must remain blocked")
-    with patch("ritesmith.runtime.providers.external_mcp.get_settings",
-               return_value=SimpleNamespace(mcp_access_token=None)):
+    with patch(
+        "ritesmith.runtime.providers.external_mcp.get_settings",
+        return_value=SimpleNamespace(mcp_access_token=None),
+    ):
         assert provider.mcp_tools() == []
-    with patch("ritesmith.runtime.providers.external_mcp.get_settings",
-               return_value=SimpleNamespace(mcp_access_token="test-secret")):
+    with patch(
+        "ritesmith.runtime.providers.external_mcp.get_settings",
+        return_value=SimpleNamespace(mcp_access_token="test-secret"),
+    ):
         (direct,) = provider.mcp_tools()
         assert direct.read_only is False and direct.privileged
         try:
@@ -161,15 +181,26 @@ def test_workflow_grant_is_scoped_to_capability_plan_and_endpoint():
 
     from ritesmith.config import Settings
     from ritesmith.runtime.external_mcp_policy import (
-        bind_workflow_grants, check_workflow_grant, risk_floor, workflow_grants,
+        bind_workflow_grants,
+        check_workflow_grant,
+        risk_floor,
+        workflow_grants,
     )
 
     settings = Settings(public_url="http://rs:8081", approval_secret="test")
     name = "mcp_home.activate"
-    definition = {"nodes": [{"action": {"request": {
-        "url": "http://rs:8081/trama/execute",
-        "body": {"capability_name": name},
-    }}}]}
+    definition = {
+        "nodes": [
+            {
+                "action": {
+                    "request": {
+                        "url": "http://rs:8081/trama/execute",
+                        "body": {"capability_name": name},
+                    }
+                }
+            }
+        ]
+    }
     policy = SimpleNamespace(privileged=True, risk="high")
     with patch("ritesmith.runtime.external_mcp_policy.policy_for", return_value=policy):
         assert workflow_grants(definition) == {name}
@@ -206,14 +237,56 @@ def test_http_mcp_fails_closed_without_service_token_and_rejects_wrong_token():
             return {"type": "http.request", "body": b"", "more_body": False}
 
         scope = {
-            "type": "http", "method": "GET", "path": path,
+            "type": "http",
+            "method": "GET",
+            "path": path,
             "headers": [(b"authorization", supplied)],
         }
-        with patch("ritesmith.config.get_settings",
-                   return_value=SimpleNamespace(mcp_access_token=secret)):
+        with patch(
+            "ritesmith.config.get_settings", return_value=SimpleNamespace(mcp_access_token=secret)
+        ):
             await mcp_app(scope, receive, send)
         return events[0]["status"]
 
     for path in ("/sse", "/messages/"):
         assert asyncio.run(request(None, b"", path)) == 503
         assert asyncio.run(request("expected", b"Bearer wrong", path)) == 401
+
+
+def test_result_is_not_duplicated_and_size_limit_is_enforced(monkeypatch):
+    import pytest
+
+    from ritesmith.runtime.providers import external_mcp
+
+    data = {"value": "é" * 100}
+    result = CallToolResult(
+        structuredContent=data,
+        content=[TextContent(type="text", text="redundant upstream payload")],
+    )
+    normalized = external_mcp._result_data(result)
+    assert normalized == {"data": data}
+    assert normalized["data"] is result.structuredContent
+    monkeypatch.setattr(external_mcp, "_MAX_RESULT_BYTES", 150)
+    with pytest.raises(RuntimeError, match="size limit"):
+        external_mcp._result_data(result)
+
+
+def test_policy_profile_and_runtime_references_are_fail_closed(monkeypatch):
+    from ritesmith.runtime.external_mcp_policy import script_grants
+    from ritesmith.runtime.providers import PROVIDERS
+
+    provider = ExternalMCPProvider(
+        ExternalMCPConfig(
+            name="example",
+            url="http://mcp.example/sse",
+            tools={"write": {"alias": "write", "effect": "write", "profile": "side_effects"}},
+        )
+    )
+    provider.client = Mock()
+    provider.client.list_tools.return_value = [Tool(name="write", inputSchema={"type": "object"})]
+    provider.discover()
+    monkeypatch.setattr("ritesmith.runtime.providers.PROVIDERS", [*PROVIDERS, provider])
+    source = "return tools.mcp_example.write({})"
+    assert script_grants(source, "side_effects") == {"mcp_example.write"}
+    assert script_grants(source, "readonly_network") == set()
+    assert script_grants('return tools.mcp_example["write"]({})', "side_effects") == set()

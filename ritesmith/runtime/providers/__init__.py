@@ -126,16 +126,18 @@ async def initialize_external_mcp_providers() -> None:
             log.warning("External MCP discovery failed: %s", provider.namespace)
         refresh_provider_functions(provider)
 
-    await asyncio.gather(
-        *(initialize(p) for p in PROVIDERS if isinstance(p, ExternalMCPProvider))
-    )
+    await asyncio.gather(*(initialize(p) for p in PROVIDERS if isinstance(p, ExternalMCPProvider)))
 
 
 async def close_external_mcp_providers() -> None:
     from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
 
     await asyncio.gather(
-        *(asyncio.to_thread(p.client.close) for p in PROVIDERS if isinstance(p, ExternalMCPProvider))
+        *(
+            asyncio.to_thread(p.client.close)
+            for p in PROVIDERS
+            if isinstance(p, ExternalMCPProvider)
+        )
     )
 
 
@@ -148,6 +150,7 @@ def hydrate_external_mcp_providers(registry: dict) -> None:
         if isinstance(provider, ExternalMCPProvider):
             provider.hydrate(registry)
             refresh_provider_functions(provider)
+
 
 __all__ = [
     "ENTRY_POINT_GROUP",

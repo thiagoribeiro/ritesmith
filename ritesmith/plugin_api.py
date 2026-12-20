@@ -35,7 +35,12 @@ def invoke_capability(fn, args: dict):
     report.* functions take one `args` dict (`def f(args)`) instead of keyword arguments.
     """
     params = list(inspect.signature(fn).parameters.values())
-    if len(params) == 1 and params[0].name == "args":
+    if (
+        len(params) == 1
+        and params[0].name == "args"
+        and params[0].kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ):
         return fn(args)
     return fn(**args)
 

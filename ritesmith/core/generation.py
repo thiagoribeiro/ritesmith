@@ -154,7 +154,9 @@ class GenerationService:
             from ritesmith.runtime.host_functions import get_available_provider_capabilities
 
             (proposal, stats), _, _ = await _agent_proposal(
-                self.db, self.llm, self.settings,
+                self.db,
+                self.llm,
+                self.settings,
                 {
                     "goal": req.intent,
                     "constraints": constraints,
@@ -165,7 +167,10 @@ class GenerationService:
                     "profile": profile,
                     "available_capabilities": get_available_provider_capabilities(),
                 },
-                self.audit, recall, plan_id, script_only=True,
+                self.audit,
+                recall,
+                plan_id,
+                script_only=True,
             )
             if proposal.script is None:
                 raise GenerationFailedError("Script-only generation did not return a script")

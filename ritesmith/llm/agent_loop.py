@@ -339,17 +339,22 @@ def _static_system(script_only: bool = False) -> str:
     from ritesmith.llm import prompts
 
     if script_only:
-        return "\n".join([
-            hints.fill(AGENT_SYSTEM),
-            "SCRIPT-ONLY ENDPOINT: submit only a Luau script or refuse. Workflow, template "
-            "and durable wait instructions above do not apply. Discover the data and contracts "
-            "yourself, check the script with representative cases, and return a result. "
-            "Respect the requested runtime profile and never perform effects during discovery.",
-            "LUAU RULES:\n" + prompts.luau_generation_system(False).replace(
-                "Respond with valid JSON matching the schema in the user message — nothing else.",
-                "Scripts are passed to check_script/submit as a string.",
-            ),
-        ])
+        return "\n".join(
+            [
+                hints.fill(AGENT_SYSTEM),
+                (
+                    "SCRIPT-ONLY ENDPOINT: submit only a Luau script or refuse. Workflow, template "
+                    "and durable wait instructions above do not apply. Discover the data and contracts "
+                    "yourself, check the script with representative cases, and return a result. "
+                    "Respect the requested runtime profile and never perform effects during discovery."
+                ),
+                "LUAU RULES:\n"
+                + prompts.luau_generation_system(False).replace(
+                    "Respond with valid JSON matching the schema in the user message — nothing else.",
+                    "Scripts are passed to check_script/submit as a string.",
+                ),
+            ]
+        )
     examples = {p: semantic_example(p) for p in ("linear", "bounded_polling", "parallel")}
     return "\n".join(
         [
@@ -486,14 +491,17 @@ class AgentGeneration:
         provider = provider_for(namespace)
         policy = provider.policy_for(name) if isinstance(provider, ExternalMCPProvider) else None
         external_read = (
-            policy is not None and policy.effect == "read" and not policy.privileged
+            policy is not None
+            and policy.effect == "read"
+            and not policy.privileged
             and name in get_functions_for_profile(self.profile)
         )
         if (namespace not in _PROBE_NAMESPACES and not external_read) or name not in self.registry:
             return {
                 "ok": False,
                 "error": f"{name} is not a read-only capability; allowed namespaces: "
-                + ", ".join(sorted(_PROBE_NAMESPACES)) + " and configured read-only MCP tools",
+                + ", ".join(sorted(_PROBE_NAMESPACES))
+                + " and configured read-only MCP tools",
             }
         self.probes += 1
         if self.probes > _MAX_PROBES:
@@ -990,7 +998,6 @@ def _run_tool(gen: AgentGeneration, name: str, args: dict) -> Any:
 def _isolated_tool(settings, registry, profile, language, input_schema, output_schema, name, args):
     """Worker-process entry: rebuild a provider-less generator and run one tool."""
     from ritesmith.llm.openai_provider import OpenAIProvider
-
     from ritesmith.runtime.providers import hydrate_external_mcp_providers
 
     hydrate_external_mcp_providers(registry)

@@ -53,9 +53,14 @@ def _build_tool_registry() -> list[Tool]:
                     inputSchema=td.input_schema,
                     annotations=ToolAnnotations(
                         readOnlyHint=td.read_only, destructiveHint=td.destructive
-                    ) if td.read_only is not None else None,
-                    **({"_meta": {"ritesmith/privileged": td.privileged}}
-                       if td.privileged is not None else {}),
+                    )
+                    if td.read_only is not None
+                    else None,
+                    **(
+                        {"_meta": {"ritesmith/privileged": td.privileged}}
+                        if td.privileged is not None
+                        else {}
+                    ),
                 )
             )
 

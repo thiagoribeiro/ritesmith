@@ -81,7 +81,9 @@ async def trama_execute(
                 },
             )
         from ritesmith.runtime.external_mcp_policy import (
-            check_workflow_grant, grant_execution, privileged,
+            check_workflow_grant,
+            grant_execution,
+            privileged,
         )
 
         needs_grant = privileged(req.capability_name)
@@ -93,15 +95,21 @@ async def trama_execute(
             raise HTTPException(status_code=403, detail="External MCP execution grant required")
         if needs_grant:
             from sqlalchemy import select
+
             from ritesmith.registry.models import Execution as ExecutionORM
 
-            execution = (await service.db.execute(
-                select(ExecutionORM.status, ExecutionORM.plan_id, ExecutionORM.dry_run)
-                .where(ExecutionORM.execution_id == x_rs_mcp_execution)
-            )).one_or_none()
+            execution = (
+                await service.db.execute(
+                    select(ExecutionORM.status, ExecutionORM.plan_id, ExecutionORM.dry_run).where(
+                        ExecutionORM.execution_id == x_rs_mcp_execution
+                    )
+                )
+            ).one_or_none()
             if (
-                execution is None or execution.status not in ("running", "waiting")
-                or execution.plan_id != (x_rs_plan or None) or execution.dry_run
+                execution is None
+                or execution.status not in ("running", "waiting")
+                or execution.plan_id != (x_rs_plan or None)
+                or execution.dry_run
             ):
                 raise HTTPException(status_code=403, detail="External MCP execution is not active")
         try:

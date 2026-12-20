@@ -68,12 +68,19 @@ def _build_tools() -> list[Tool]:
             _tool_registry[td.name] = td
             tools.append(
                 Tool(
-                    name=td.name, description=td.description, inputSchema=td.input_schema,
+                    name=td.name,
+                    description=td.description,
+                    inputSchema=td.input_schema,
                     annotations=ToolAnnotations(
                         readOnlyHint=td.read_only, destructiveHint=td.destructive
-                    ) if td.read_only is not None else None,
-                    **({"_meta": {"ritesmith/privileged": td.privileged}}
-                       if td.privileged is not None else {}),
+                    )
+                    if td.read_only is not None
+                    else None,
+                    **(
+                        {"_meta": {"ritesmith/privileged": td.privileged}}
+                        if td.privileged is not None
+                        else {}
+                    ),
                 )
             )
 
