@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from mcp.types import CallToolResult, TextContent, Tool
+from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 
 # Ensure the ritesmith package is importable when server.py is run directly
 _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,12 +41,21 @@ def _build_tool_registry() -> list[Tool]:
         if not provider.is_available():
             continue
         for td in provider.mcp_tools():
+            # The stdio process has no authenticated HTTP principal; never
+            # expose effectful imported tools on this legacy surface.
+            if td.privileged or td.read_only is False:
+                continue
             _tool_registry[td.name] = td
             tools.append(
                 Tool(
                     name=td.name,
                     description=td.description,
                     inputSchema=td.input_schema,
+                    annotations=ToolAnnotations(
+                        readOnlyHint=td.read_only, destructiveHint=td.destructive
+                    ) if td.read_only is not None else None,
+                    **({"_meta": {"ritesmith/privileged": td.privileged}}
+                       if td.privileged is not None else {}),
                 )
             )
 
