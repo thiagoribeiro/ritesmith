@@ -1,4 +1,4 @@
-"""Import explicitly allowed, read-only MCP tools into both execution surfaces.
+"""Import explicitly classified MCP tools into both execution surfaces.
 
 The upstream session lives on an I/O thread: async MCP callers, Lua/Luau host
 functions and generation probes all use the same client without nesting event
@@ -14,7 +14,7 @@ import threading
 from collections.abc import Callable
 from concurrent.futures import TimeoutError as FutureTimeout
 
-from ritesmith.config import ExternalMCPConfig
+from ritesmith.config import ExternalMCPConfig, get_settings
 from ritesmith.plugin_api import HostFunctionDef, MCPToolDef, ToolProvider
 
 log = logging.getLogger(__name__)
@@ -159,23 +159,29 @@ class ExternalMCPProvider(ToolProvider):
         self.namespace = f"mcp_{config.name}"
         self.client = RemoteMCP(config)
         self._contracts: dict[str, dict] = {}
+        self._policies = {policy.alias: policy for policy in config.policies.values()}
         self._contract_only = False
 
     def discover(self):
-        """Only locally configured read-only tools enter the registry."""
+        """Only locally configured tools enter the registry; annotations cannot grant access."""
         contracts = {}
         for tool in self.client.list_tools():
-            alias = self.config.read_only_tools.get(tool.name)
-            if alias is None:
+            policy = self.config.policies.get(tool.name)
+            if policy is None:
                 continue
+            alias = policy.alias
             annotations = getattr(tool, "annotations", None)
             if annotations and (
-                annotations.destructiveHint is True or annotations.readOnlyHint is False
+                (policy.effect == "read" and annotations.readOnlyHint is False)
+                or (policy.effect != "destructive" and annotations.destructiveHint is True)
             ):
-                log.warning("MCP tool rejected by read-only policy: %s.%s", self.namespace, alias)
+                log.warning("MCP tool contradicts local policy: %s.%s", self.namespace, alias)
                 continue
             contracts[alias] = {
-                "description": (tool.description or tool.name)[:2000],
+                "description": (
+                    f"[{policy.effect}; profile={policy.profile}; risk={policy.risk}] "
+                    + (tool.description or tool.name)[:1800]
+                ),
                 "input_schema": tool.inputSchema,
                 "output_schema": {
                     "type": "object",
@@ -197,7 +203,7 @@ class ExternalMCPProvider(ToolProvider):
         self._contract_only = True
         self._contracts = {
             alias: registry[f"{self.namespace}.{alias}"]
-            for alias in self.config.read_only_tools.values()
+            for alias in self._policies
             if f"{self.namespace}.{alias}" in registry
         }
 
@@ -209,7 +215,14 @@ class ExternalMCPProvider(ToolProvider):
             raise RuntimeError("External MCP validation requires a fixture")
         if alias not in self._contracts:
             raise RuntimeError("MCP tool not registered")
-        remote = next(name for name, value in self.config.read_only_tools.items() if value == alias)
+        from ritesmith.runtime.external_mcp_policy import execution_grants
+
+        policy = self._policies[alias]
+        if policy.risk == "critical":
+            raise PermissionError("Critical external MCP capability denied")
+        if policy.privileged and f"{self.namespace}.{alias}" not in execution_grants.get():
+            raise PermissionError("External MCP capability requires execution authorization")
+        remote = next(name for name, value in self.config.policies.items() if value.alias == alias)
         return _result_data(self.client.call(remote, args))
 
     def _host_callable(self, alias: str):
@@ -220,6 +233,14 @@ class ExternalMCPProvider(ToolProvider):
 
     def _mcp_callable(self, alias: str):
         async def invoke(**args):
+            from ritesmith.runtime.external_mcp_policy import direct_authenticated, grant_execution
+
+            policy = self._policies[alias]
+            if policy.privileged:
+                if not policy.direct or not get_settings().mcp_access_token or not direct_authenticated.get():
+                    raise PermissionError("Privileged direct MCP call is not authorized")
+                with grant_execution({f"{self.namespace}.{alias}"}):
+                    return await asyncio.to_thread(self._invoke, alias, args)
             return await asyncio.to_thread(self._invoke, alias, args)
 
         return invoke
@@ -228,7 +249,7 @@ class ExternalMCPProvider(ToolProvider):
         return {
             f"{self.namespace}.{alias}": HostFunctionDef(
                 name=f"{self.namespace}.{alias}",
-                profile=self.profile,
+                profile=self._policies[alias].profile,
                 callable=self._host_callable(alias),
                 description=contract["description"],
                 input_schema=contract["input_schema"],
@@ -244,6 +265,54 @@ class ExternalMCPProvider(ToolProvider):
                 description=contract["description"],
                 input_schema=contract["input_schema"],
                 fn=self._mcp_callable(alias),
+                read_only=self._policies[alias].effect == "read",
+                destructive=self._policies[alias].effect == "destructive",
+                privileged=self._policies[alias].privileged,
             )
+            for alias, contract in self._contracts.items()
+            if self._policies[alias].direct
+            and self._policies[alias].risk != "critical"
+            and (not self._policies[alias].privileged or get_settings().mcp_access_token)
+        ]
+
+    def policy_for(self, capability: str):
+        namespace, _, alias = capability.partition(".")
+        if namespace == self.namespace and alias in self._contracts:
+            return self._policies[alias]
+        return None
+
+    def manifest(self):
+        manifest = super().manifest()
+        policies = {
+            f"{self.namespace}.{alias}": {
+                "profile": self._policies[alias].profile,
+                "effect": self._policies[alias].effect,
+                "risk_level": self._policies[alias].risk,
+                "direct": self._policies[alias].direct,
+            }
+            for alias in self._contracts
+        }
+        manifest["tool_policies"] = policies
+        if policies:
+            profiles = {p["profile"] for p in policies.values()}
+            effects = {p["effect"] for p in policies.values()}
+            manifest["profile"] = next(iter(profiles)) if len(profiles) == 1 else "mixed"
+            manifest["side_effects"] = next(iter(effects)) if len(effects) == 1 else "mixed"
+            manifest["risk_level"] = max(
+                (p["risk_level"] for p in policies.values()),
+                key=["low", "medium", "high", "critical"].index,
+            )
+        return manifest
+
+    def capabilities(self):
+        return [
+            {
+                "name": f"{self.namespace}.{alias}",
+                "kind": "script_function",
+                "description": contract["description"],
+                "risk_level": self._policies[alias].risk,
+                "side_effects": self._policies[alias].effect,
+                "tags": [self.namespace],
+            }
             for alias, contract in self._contracts.items()
         ]
