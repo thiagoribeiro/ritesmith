@@ -245,3 +245,49 @@ async def test_reuse_deterministic_mode_skips_judge(db_session):
 async def test_reuse_force_new_returns_none(db_session):
     resp = await check_reuse(db_session, "anything", ["lua_script"], "force_new")
     assert resp is None
+
+
+async def test_required_input_reuses_one_pinned_script_with_fresh_values(db_session, make_client):
+    from ritesmith.tests.unit.test_plans_api import MockPlanLLM
+
+    token = unique("double")
+    artifact, _ = await make_artifact(
+        db_session,
+        name=token,
+        description=token,
+        input_schema=IN_VALUE,
+        runtime_profile="readonly_network",
+        content="function run(input, context) return { result = input.value * 2 } end",
+    )
+    settings = get_settings().model_copy(
+        update={"reuse_llm_judge": False, "script_language": "lua"}
+    )
+    async with make_client(llm=MockPlanLLM(), settings=settings) as client:
+        for value in (21, 7):
+            generation = await client.post(
+                "/generate/lua",
+                json={
+                    "intent": token,
+                    "save": True,
+                    "constraints": {
+                        "runtime_profile": "readonly_network",
+                        "reuse_policy": "prefer_reuse",
+                    },
+                    "input_schema": IN_VALUE,
+                },
+            )
+            assert generation.status_code == 200, generation.text
+            data = generation.json()
+            assert data["reused"] and data["source_artifact_id"] == artifact.artifact_id
+            script = data["artifact"]
+            assert script["artifact_id"] == artifact.artifact_id and script["version"] == 1
+            run = await client.post(
+                "/executions",
+                json={
+                    "artifact_id": script["artifact_id"],
+                    "version": script["version"],
+                    "input": {"value": value},
+                },
+            )
+            assert run.status_code == 201, run.text
+            assert run.json()["output"] == {"result": value * 2}, run.text

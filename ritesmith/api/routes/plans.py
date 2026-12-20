@@ -1,6 +1,3 @@
-import asyncio
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,95 +19,6 @@ from ritesmith.storage.postgres import get_db
 
 router = APIRouter(prefix="/plans", tags=["plans"])
 
-log = logging.getLogger(__name__)
-
-
-def _log_task_error(task: asyncio.Task) -> None:
-    if not task.cancelled() and (exc := task.exception()):
-        log.error("background_task_failed task=%s: %s", task.get_name(), exc, exc_info=exc)
-
-
-async def _auto_execute(artifact_id: str, plan_id: str, version: int | None = None) -> None:
-    """Fire-and-forget: run artifact via ExecutionService with a fresh DB session."""
-    try:
-        from sqlalchemy import select
-
-        from ritesmith.config import get_settings
-        from ritesmith.core.audit import AuditLogger
-        from ritesmith.core.execution import ExecutionService
-        from ritesmith.registry.models import Plan as PlanORM
-        from ritesmith.schemas.execution import CreateExecutionRequest
-        from ritesmith.storage.postgres import AsyncSessionLocal
-
-        async with AsyncSessionLocal() as db:
-            result = await db.execute(select(PlanORM).where(PlanORM.plan_id == plan_id))
-            plan_orm = result.scalar_one_or_none()
-
-            if not plan_orm or plan_orm.status not in (PlanStatus.approved, PlanStatus.executing):
-                return
-            # Pass continuation state (from cron chain spawn) as Trama execution payload
-            continuation_input = (plan_orm.context or {}).get("continuation") if plan_orm else None
-
-            svc = ExecutionService(db=db, settings=get_settings(), audit=AuditLogger(db))
-            exec_ = await svc.create_execution(
-                CreateExecutionRequest(
-                    artifact_id=artifact_id,
-                    version=version,
-                    plan_id=plan_id,
-                    idempotency_key=f"plan:{plan_id}:{artifact_id}",
-                    input={**continuation_input, "continuation": continuation_input}
-                    if continuation_input
-                    else None,
-                )
-            )
-            log.info(
-                "auto_execute artifact=%s plan=%s exec_status=%s continuation=%s",
-                artifact_id,
-                plan_id,
-                exec_.status,
-                bool(continuation_input),
-            )
-
-            # A callback or cancellation can race with submission.
-            await db.refresh(plan_orm, with_for_update=True)
-            if plan_orm.status not in (PlanStatus.approved, PlanStatus.executing):
-                return
-            if exec_.status == "waiting" and (exec_.error or {}).get("requires_approval"):
-                await _finish_from_execution(db, plan_orm, exec_)
-            elif exec_.status == "waiting" and exec_.delegated_execution_id:
-                plan_orm.status = PlanStatus.executing
-                await db.commit()
-            # Scripts finish here, and a workflow Trama refused never starts —
-            # either way nothing else would ever complete the plan or fire its
-            # callback, so close it now.
-            elif exec_.status in ("succeeded", "failed", "rejected") and plan_orm:
-                await _finish_from_execution(db, plan_orm, exec_)
-    except Exception as e:
-        log.error(
-            "auto_execute failed artifact=%s plan=%s: %s", artifact_id, plan_id, e, exc_info=True
-        )
-
-
-async def _finish_from_execution(db, plan_orm, exec_) -> None:
-    import json
-
-    from ritesmith.config import get_settings
-    from ritesmith.core.audit import AuditLogger
-    from ritesmith.core.planning import PlanBuilder
-
-    if exec_.status == "succeeded":
-        target = PlanStatus.completed
-        summary = json.dumps(exec_.output, ensure_ascii=False)[:500] if exec_.output else None
-    else:
-        target = PlanStatus.failed
-        err = exec_.error or {}
-        summary = f"execução {exec_.status}: {err.get('reason') or err.get('message') or err}"[:500]
-    builder = PlanBuilder(db=db, llm=None, settings=get_settings(), audit=AuditLogger(db))
-    try:
-        await builder._finish(plan_orm, target, summary)
-    except Exception as e:  # already terminal (e.g. completed by rs_complete) — nothing to do
-        log.info("auto_execute finish skipped plan=%s: %s", plan_orm.plan_id, e)
-
 
 @router.get("", response_model=list[Plan])
 async def list_plans(
@@ -128,12 +36,7 @@ async def create_plan(
 ) -> Plan:
     plan = await builder.build_plan(req)
     if req.mode == GenerationMode.execute and plan.status == PlanStatus.approved:
-        for artifact in plan.artifacts:
-            if artifact.artifact_id:
-                t = asyncio.create_task(
-                    _auto_execute(artifact.artifact_id, plan.plan_id, artifact.version)
-                )
-                t.add_done_callback(_log_task_error)
+        await builder.submit(plan)
     return plan
 
 

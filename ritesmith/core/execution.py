@@ -613,14 +613,17 @@ class ExecutionService:
             )
 
         if self.settings.workflow_delegation_enabled and self.settings.workflow_engine_url:
-            from ritesmith.core.delegation import DelegationService
+            from ritesmith.core.delegation import DelegationService, SubmissionUnknown
             from ritesmith.workflows.adapters.http_workflow_engine import HttpWorkflowEngineAdapter
 
             adapter = HttpWorkflowEngineAdapter(self.settings.workflow_engine_url)
             delegation = DelegationService(adapter)
-            delegated_id = await delegation.delegate(definition, input_data)
-            if not isinstance(delegated_id, str) or not delegated_id.strip():
-                raise RuntimeError("Missing workflow execution receipt")
+            try:
+                delegated_id = await delegation.delegate(definition, input_data)
+            except SubmissionUnknown as exc:
+                exec_orm.status = ExecutionStatus.waiting
+                exec_orm.error_json = {"submission_unknown": True, "message": str(exc)}
+                return
             exec_orm.delegated_execution_id = delegated_id
             exec_orm.status = ExecutionStatus.waiting
             exec_orm.finished_at = None
