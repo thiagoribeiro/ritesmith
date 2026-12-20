@@ -2,7 +2,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from prometheus_client import make_asgi_app
 from slowapi import _rate_limit_exceeded_handler
@@ -10,6 +10,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from ritesmith.api.deps import require_service_token
 from ritesmith.api.limiter import limiter
 from ritesmith.api.mcp_handler import mcp_app
 from ritesmith.api.routes import (
@@ -70,6 +71,12 @@ async def _lifespan(app: FastAPI):
             f"Invalid RITESMITH_POLICY_DEFAULT={get_settings().policy_default!r}. "
             f"Must be one of: {[v.value for v in PolicyDecisionValue]}"
         )
+    from ritesmith.runtime.providers import (
+        close_external_mcp_providers,
+        initialize_external_mcp_providers,
+    )
+
+    await initialize_external_mcp_providers()
     try:
         async for db in get_db():
             await register_all_providers(db)
@@ -113,6 +120,7 @@ async def _lifespan(app: FastAPI):
         from ritesmith.runtime.luau import shutdown_executor
 
         shutdown_executor()
+        await close_external_mcp_providers()
         log.info("shutdown: disposing DB connection pool")
         from ritesmith.storage.postgres import engine
 
@@ -145,9 +153,6 @@ class _MetricsMiddleware(BaseHTTPMiddleware):
         is_generation = request.method == "POST" and (
             endpoint.startswith("/generate") or endpoint == "/plans"
         )
-        entrypoint = (
-            f"mcp:{endpoint}" if request.headers.get("X-Ritesmith-Interface") == "mcp" else endpoint
-        )
         trace = GenerationTrace() if is_generation else None
         if trace is not None:
             request.state.generation_trace = trace
@@ -159,6 +164,12 @@ class _MetricsMiddleware(BaseHTTPMiddleware):
             return response
         finally:
             elapsed = time.perf_counter() - start
+            endpoint = getattr(request.scope.get("route"), "path", None) or "unmatched"
+            entrypoint = (
+                f"mcp:{endpoint}"
+                if request.headers.get("X-Ritesmith-Interface") == "mcp"
+                else endpoint
+            )
             http_request_duration.labels(method=request.method, endpoint=endpoint).observe(elapsed)
             http_requests_total.labels(
                 method=request.method, endpoint=endpoint, status_code=status
@@ -266,13 +277,13 @@ def create_app() -> FastAPI:
     app.add_middleware(_RequestIdMiddleware)
 
     app.include_router(health.router)
-    app.include_router(artifacts.router)
+    app.include_router(artifacts.router, dependencies=[Depends(require_service_token)])
     app.include_router(capabilities.router)
     app.include_router(memory.router)
     app.include_router(validation.router)
     app.include_router(generations.router)
     app.include_router(plans.router)
-    app.include_router(executions.router)
+    app.include_router(executions.router, dependencies=[Depends(require_service_token)])
     app.include_router(policies.router)
     app.include_router(providers.router)
     app.include_router(search.router)

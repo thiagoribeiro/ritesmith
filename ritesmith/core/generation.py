@@ -141,6 +141,42 @@ class GenerationService:
         ):
             return reuse
 
+        # The typed script endpoint must use the same discovery/validation agent
+        # as unified planning, without changing its script-only response contract.
+        # Reuse is checked first and supplied proposals must never be regenerated.
+        if (
+            initial is None
+            and language == "luau"
+            and self.settings.generation_mode == "agent"
+            and getattr(self.llm, "supports_agent", False)
+        ):
+            from ritesmith.core.proposal import _agent_proposal
+            from ritesmith.runtime.host_functions import get_available_provider_capabilities
+
+            (proposal, stats), _, _ = await _agent_proposal(
+                self.db,
+                self.llm,
+                self.settings,
+                {
+                    "goal": req.intent,
+                    "constraints": constraints,
+                    "context": req.context,
+                    "input_schema": req.input_schema,
+                    "output_schema": req.output_schema,
+                    "language": language,
+                    "profile": profile,
+                    "available_capabilities": get_available_provider_capabilities(),
+                },
+                self.audit,
+                recall,
+                plan_id,
+                script_only=True,
+            )
+            if proposal.script is None:
+                raise GenerationFailedError("Script-only generation did not return a script")
+            initial = (proposal.script, stats)
+            initial_tests = (proposal._test_cases, proposal._tests_attempted)
+
         # Similar artifacts for few-shot prompt context (same language only)
         search_results = [r for r in recall if r.artifact.artifact_type == artifact_type][:5]
 
@@ -275,6 +311,11 @@ class GenerationService:
                     runtime_profile=profile,
                 )
 
+            from ritesmith.runtime.external_mcp_policy import risk_floor, script_grants
+
+            llm_response.risk_assessment = risk_floor(
+                script_grants(script, profile), llm_response.risk_assessment
+            )
             llm_response.runtime_profile = profile
             final_response = llm_response
 

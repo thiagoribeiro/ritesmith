@@ -40,7 +40,7 @@ class IdempotencyService:
         # A pre-existing record won the race — check its state
         existing = await self.get(key, scope)
         if existing is None:
-            return False, None
+            raise ConflictError("Idempotency key belongs to another scope")
 
         if existing.status == "pending":
             raise ConflictError(

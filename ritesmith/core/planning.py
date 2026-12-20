@@ -25,6 +25,7 @@ from ritesmith.api.routes.artifacts import _build_artifact
 from ritesmith.config import Settings
 from ritesmith.core.audit import AuditLogger
 from ritesmith.core.exceptions import InvalidTransitionError, NotFoundError
+from ritesmith.core.execution import ExecutionService
 from ritesmith.core.generation import GenerationService
 from ritesmith.core.generation_budget import bounded_generation
 from ritesmith.core.ids import generate_id
@@ -40,6 +41,7 @@ from ritesmith.registry.models import Plan as PlanORM
 from ritesmith.registry.service import RegistryService
 from ritesmith.runtime.luau import effective_script_language, script_artifact_type
 from ritesmith.schemas.artifact import Artifact, ArtifactStatus, ValidationResult
+from ritesmith.schemas.execution import CreateExecutionRequest, ExecutionStatus
 from ritesmith.schemas.generation import (
     GenerateScriptRequest,
     GenerateWorkflowRequest,
@@ -749,6 +751,61 @@ class PlanBuilder:
     # ------------------------------------------------------------------
     # Lifecycle transitions
     # ------------------------------------------------------------------
+
+    async def submit(self, plan: Plan) -> None:
+        """Wait for Trama admission, never for the scheduled work to finish."""
+        row = await self._get_orm(plan.plan_id)
+        if row.mode != GenerationMode.execute or row.status != PlanStatus.approved:
+            raise InvalidTransitionError("Plan is not ready for execution")
+
+        # Mixed plans publish scripts as dependencies. Only Trama invokes them.
+        workflows = [a for a in plan.artifacts if a.artifact_type == "trama_workflow"]
+        roots = workflows or plan.artifacts
+        if not roots or any(not a.artifact_id for a in roots):
+            await self._finish(row, PlanStatus.failed, "No persisted entry point")
+        else:
+            service = ExecutionService(db=self.db, settings=self.settings, audit=self.audit)
+            continuation = (row.context or {}).get("continuation")
+            payload = {**continuation, "continuation": continuation} if continuation else None
+            for artifact in roots:
+                result = await service.create_execution(
+                    CreateExecutionRequest(
+                        artifact_id=artifact.artifact_id,
+                        version=artifact.version,
+                        plan_id=plan.plan_id,
+                        idempotency_key=f"plan:{plan.plan_id}:{artifact.artifact_id}",
+                        input=payload,
+                    )
+                )
+                # No row lock across the network call. Completion or cancellation can win.
+                await self.db.refresh(row, with_for_update=True)
+                if row.status != PlanStatus.approved:
+                    break
+                if result.status == ExecutionStatus.waiting and result.delegated_execution_id:
+                    row.status = PlanStatus.executing
+                    row.updated_at = datetime.now(UTC)
+                    await self.db.commit()
+                    break
+                error = result.error or {}
+                if error.get("submission_unknown"):
+                    # Leave approval intact for a late callback. Do not submit twice.
+                    await self.db.commit()
+                    break
+                if result.status != ExecutionStatus.succeeded:
+                    reason = error.get("reason") or error.get("message") or result.status
+                    await self._finish(row, PlanStatus.failed, str(reason)[:500])
+                    break
+            else:
+                summary = (
+                    json.dumps(result.output, ensure_ascii=False)[:500] if result.output else None
+                )
+                await self._finish(row, PlanStatus.completed, summary)
+
+        # Keep creation-only readback, verification and the exact artifact versions.
+        plan.status = PlanStatus(row.status)
+        plan.summary = row.summary
+        plan.updated_at = row.updated_at
+        plan.executions = await self._executions(plan.plan_id)
 
     async def get_plan(self, plan_id: str) -> Plan:
         result = await self.db.execute(select(PlanORM).where(PlanORM.plan_id == plan_id))

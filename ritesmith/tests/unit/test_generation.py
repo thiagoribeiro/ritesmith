@@ -425,3 +425,42 @@ def test_missing_luau_without_require_falls_back_to_lua(monkeypatch):
     monkeypatch.setattr(luau, "luau_available", lambda: False)
 
     assert luau.effective_script_language(get_settings()) == "lua"
+
+
+@pytest.mark.asyncio
+async def test_typed_script_generation_uses_agent_after_reuse_check(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ritesmith.config import Settings
+    from ritesmith.core import generation, proposal
+    from ritesmith.schemas.generation import GenerateScriptRequest
+
+    llm = MagicMock(supports_agent=True)
+    svc = generation.GenerationService(
+        db=MagicMock(), llm=llm, settings=Settings(generation_mode="agent")
+    )
+    monkeypatch.setattr(svc, "_resolve_language", lambda req: "luau")
+    reuse = AsyncMock(return_value=None)
+    monkeypatch.setattr(generation, "check_reuse", reuse)
+
+    class AgentReached(Exception):
+        pass
+
+    agent = AsyncMock(side_effect=AgentReached)
+    monkeypatch.setattr(proposal, "_agent_proposal", agent)
+    req = GenerateScriptRequest(
+        intent="Find the DNS leader yesterday and the mean per device",
+        constraints={"runtime_profile": "readonly_network", "reuse_policy": "prefer_reuse"},
+    )
+    with pytest.raises(AgentReached):
+        await svc.generate_lua(req, recall=[])
+    reuse.assert_awaited_once()
+    agent.assert_awaited_once()
+    assert agent.call_args.kwargs["script_only"] is True
+    assert agent.call_args.args[3]["goal"] == req.intent
+
+    agent.reset_mock()
+    reusable = object()
+    reuse.return_value = reusable
+    assert await svc.generate_lua(req, recall=[]) is reusable
+    agent.assert_not_awaited()

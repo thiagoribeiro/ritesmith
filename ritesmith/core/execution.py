@@ -17,6 +17,7 @@ Fluxo:
 """
 
 import asyncio
+import json
 import logging
 import time
 from datetime import UTC, datetime
@@ -27,7 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ritesmith.config import Settings
 from ritesmith.core.approval import verify_approval_token
 from ritesmith.core.audit import AuditLogger
-from ritesmith.core.exceptions import NotFoundError
+from ritesmith.core.exceptions import ConflictError, NotFoundError
+from ritesmith.core.idempotency import IdempotencyService
 from ritesmith.core.ids import generate_id
 from ritesmith.core.policy import PolicyEngine
 from ritesmith.observability.metrics import (
@@ -93,11 +95,12 @@ class ExecutionService:
         return self.luau_runtime if artifact_type == "luau_script" else self.lua_runtime
 
     async def create_execution(self, req: CreateExecutionRequest) -> Execution:
-        # 1. Idempotency
-        if req.idempotency_key:
-            existing = await self._find_by_idempotency_key(req.idempotency_key)
+        # Existing executions predate the reservation table. Check them first.
+        key = req.idempotency_key
+        if key:
+            existing = await self._find_by_idempotency_key(key)
             if existing:
-                return self._orm_to_schema(existing)
+                return self._replay(existing, req)
 
         # 2. Verify artifact exists
         pair = await self.registry.get_artifact_with_version(req.artifact_id, req.version)
@@ -121,8 +124,19 @@ class ExecutionService:
             approval_token=req.approval_token,
             created_at=now,
         )
+        if key:
+            reservations = IdempotencyService(self.db)
+            duplicate, previous_id = await reservations.check_or_create(key, "executions")
+            if duplicate:
+                existing = await self._find_by_idempotency_key(key)
+                if not existing or existing.execution_id != previous_id:
+                    raise ConflictError("Inconsistent execution reservation")
+                return self._replay(existing, req)
         self.db.add(exec_orm)
         await self.db.flush()
+        if key:
+            # Complete the key → execution mapping in the same transaction.
+            await reservations.mark_complete(key, "executions", execution_id)
 
         # 4. Policy evaluation
         _exec_start = time.perf_counter()
@@ -130,10 +144,19 @@ class ExecutionService:
             artifact_orm.artifact_type, "lua"
         )
         version_meta = version_orm.metadata_ if isinstance(version_orm.metadata_, dict) else {}
+        from ritesmith.runtime.external_mcp_policy import risk_floor, script_grants, workflow_grants
+
+        grants = (
+            workflow_grants(version_orm.content)
+            if artifact_orm.artifact_type == "trama_workflow"
+            else script_grants(
+                version_orm.content, version_meta.get("runtime_profile", "transform_only")
+            )
+        )
         policy_req = PolicyEvaluationRequest(
             operation="execute",
             artifact_type=artifact_orm.artifact_type,
-            risk_level=version_orm.risk_level or "low",
+            risk_level=risk_floor(grants, version_orm.risk_level or "low"),
             runtime_profile=version_meta.get("runtime_profile"),
             manual=version_meta.get("source") == "manual",
             certification=version_meta.get("certification"),
@@ -200,17 +223,35 @@ class ExecutionService:
                 payload={"artifact_id": req.artifact_id, "dry_run": req.dry_run},
             )
 
+        # Publish the reservation before any external effect. If the worker dies,
+        # a replay returns the same in-flight record instead of running it again.
+        if key:
+            await self.db.commit()
+
         try:
             if artifact_orm.artifact_type == "trama_workflow":
-                await self._run_workflow(exec_orm, version_orm.content, req.input)
+                if exec_orm.dry_run:
+                    exec_orm.status = ExecutionStatus.succeeded
+                    exec_orm.output_json = {
+                        "dry_run": True,
+                        "message": "Dry run — workflow not delegated",
+                    }
+                    exec_orm.finished_at = datetime.now(UTC)
+                else:
+                    await self._run_workflow(exec_orm, version_orm.content, req.input)
             else:
                 profile = (version_orm.metadata_ or {}).get("runtime_profile", "transform_only")
+                # Legacy Lua validation lacks fixture isolation. Only Luau may
+                # receive privileged external script grants.
                 await self._run_lua(
                     exec_orm,
                     version_orm,
                     req.input,
                     profile=profile,
                     artifact_type=artifact_orm.artifact_type,
+                    external_grants=grants
+                    if artifact_orm.artifact_type == "luau_script"
+                    else set(),
                 )
         except Exception as e:
             exec_orm.status = ExecutionStatus.failed
@@ -263,6 +304,7 @@ class ExecutionService:
         input_data: dict | None,
         profile: str = "transform_only",
         artifact_type: str = "lua_script",
+        external_grants: set[str] | None = None,
     ) -> None:
         if exec_orm.dry_run:
             exec_orm.status = ExecutionStatus.succeeded
@@ -270,13 +312,17 @@ class ExecutionService:
             exec_orm.finished_at = datetime.now(UTC)
             return
 
-        result = await self._script_runtime(artifact_type).execute(
-            content=version_orm.content,
-            input_data=input_data or {},
-            context={},
-            output_schema=version_orm.output_schema,
-            profile=profile,
-        )
+        from ritesmith.runtime.external_mcp_policy import grant_execution
+
+        # Scope the grant to this invocation, not subsequent repair, tests or regeneration.
+        with grant_execution(external_grants or set()):
+            result = await self._script_runtime(artifact_type).execute(
+                content=version_orm.content,
+                input_data=input_data or {},
+                context={},
+                output_schema=version_orm.output_schema,
+                profile=profile,
+            )
 
         if result.timed_out:
             exec_orm.status = ExecutionStatus.failed
@@ -545,23 +591,39 @@ class ExecutionService:
 
         if self.settings.trama_token:
             content = content.replace("__TRAMA_TOKEN__", self.settings.trama_token)
-        if self.settings.public_url:
-            content = content.replace("__RS_BASE_URL__", self.settings.public_url)
+        content = content.replace(
+            "__RS_BASE_URL__", self.settings.public_url or "http://ritesmith:8081"
+        )
         content = content.replace("__RS_PLAN_ID__", exec_orm.plan_id or "")
         try:
             definition = json.loads(content)
         except Exception:
             definition = content
-        if isinstance(definition, dict) and exec_orm.plan_id:
-            definition = _bind_to_plan(definition, exec_orm.plan_id, self.settings.public_url)
+        if isinstance(definition, dict):
+            if exec_orm.plan_id:
+                definition = _bind_to_plan(definition, exec_orm.plan_id, self.settings.public_url)
+            from ritesmith.runtime.external_mcp_policy import bind_workflow_grants, workflow_grants
+
+            if workflow_grants(definition):
+                # The first Trama callback may arrive before delegate() returns.
+                # Publish the policy-authorized running execution before issuing its grants.
+                await self.db.commit()
+            definition = bind_workflow_grants(
+                definition, self.settings, exec_orm.execution_id, exec_orm.plan_id
+            )
 
         if self.settings.workflow_delegation_enabled and self.settings.workflow_engine_url:
-            from ritesmith.core.delegation import DelegationService
+            from ritesmith.core.delegation import DelegationService, SubmissionUnknown
             from ritesmith.workflows.adapters.http_workflow_engine import HttpWorkflowEngineAdapter
 
             adapter = HttpWorkflowEngineAdapter(self.settings.workflow_engine_url)
             delegation = DelegationService(adapter)
-            delegated_id = await delegation.delegate(definition, input_data)
+            try:
+                delegated_id = await delegation.delegate(definition, input_data)
+            except SubmissionUnknown as exc:
+                exec_orm.status = ExecutionStatus.waiting
+                exec_orm.error_json = {"submission_unknown": True, "message": str(exc)}
+                return
             exec_orm.delegated_execution_id = delegated_id
             exec_orm.status = ExecutionStatus.waiting
             exec_orm.finished_at = None
@@ -576,23 +638,30 @@ class ExecutionService:
                     },
                 )
         else:
-            delegated_id = generate_id("trama")
-            exec_orm.delegated_execution_id = delegated_id
-            exec_orm.status = ExecutionStatus.waiting
-            exec_orm.finished_at = None
-            if self.audit:
-                await self.audit.log_event(
-                    "execution.delegated",
-                    "execution",
-                    exec_orm.execution_id,
-                    payload={"delegated_id": delegated_id},
-                )
+            raise RuntimeError("Workflow delegation is disabled or missing an engine URL")
 
     async def _find_by_idempotency_key(self, key: str) -> ExecutionORM | None:
         result = await self.db.execute(
-            select(ExecutionORM).where(ExecutionORM.idempotency_key == key)
+            select(ExecutionORM).where(ExecutionORM.idempotency_key == key).limit(2)
         )
-        return result.scalar_one_or_none()
+        rows = result.scalars().all()
+        if len(rows) > 1:
+            raise ConflictError("Ambiguous historical idempotency key")
+        return rows[0] if rows else None
+
+    def _replay(self, existing: ExecutionORM, req: CreateExecutionRequest) -> Execution:
+        if (
+            existing.artifact_id != req.artifact_id
+            or (req.version is not None and existing.artifact_version != req.version)
+            or (req.runtime is not None and existing.runtime != req.runtime)
+            or existing.plan_id != req.plan_id
+            or existing.dry_run != req.dry_run
+            or existing.approval_token != req.approval_token
+            or json.dumps(existing.input_json, sort_keys=True)
+            != json.dumps(req.input, sort_keys=True)
+        ):
+            raise ConflictError("Idempotency key already used for another request")
+        return self._orm_to_schema(existing)
 
     def _orm_to_schema(self, orm: ExecutionORM) -> Execution:
         return Execution(

@@ -1,8 +1,11 @@
+import re
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from ritesmith.schemas.artifact import RiskLevel
 
 
 class CASPProviderConfig(BaseModel):
@@ -10,6 +13,107 @@ class CASPProviderConfig(BaseModel):
     resource_types: list[str] = []  # empty = handles all types
     weight: int = 100
     priority: int = 0  # lower = tried first
+
+
+class ExternalMCPToolPolicy(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    alias: str
+    effect: Literal["read", "write", "destructive"]
+    profile: Literal[
+        "readonly_network", "sensitive_personal", "notification", "side_effects", "trusted_internal"
+    ]
+    risk_level: Literal["low", "medium", "high", "critical"] | None = None
+    # Explicit, separate permission for the authenticated direct MCP surface.
+    direct: bool = False
+
+    @model_validator(mode="after")
+    def check_policy(self):
+        if self.effect != "read" and self.profile not in (
+            "notification",
+            "side_effects",
+            "trusted_internal",
+        ):
+            raise ValueError("MCP writes require an effectful runtime profile")
+        return self
+
+    @property
+    def risk(self) -> str:
+        order = tuple(RiskLevel)
+        floor = (
+            "high"
+            if self.effect == "destructive" or self.profile in ("side_effects", "trusted_internal")
+            else "medium"
+            if self.effect == "write" or self.profile != "readonly_network"
+            else "low"
+        )
+        return max(floor, self.risk_level or "low", key=order.index)
+
+    @property
+    def privileged(self) -> bool:
+        return self.effect != "read" or self.risk != "low"
+
+
+class ExternalMCPConfig(BaseModel):
+    # A server name is separate from its remote tool names; use stable aliases.
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
+    url: str = Field(pattern=r"^https?://")
+    transport: Literal["sse", "streamable_http"] = "sse"
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
+    # remote tool name -> Luau-safe local alias. Explicit opt-in; no wildcard.
+    read_only_tools: dict[str, str] = Field(default_factory=dict)
+    tools: dict[str, ExternalMCPToolPolicy] = Field(default_factory=dict)
+
+    @property
+    def policies(self) -> dict[str, ExternalMCPToolPolicy]:
+        return {
+            **{
+                remote: ExternalMCPToolPolicy(
+                    alias=alias, effect="read", profile="readonly_network", direct=True
+                )
+                for remote, alias in self.read_only_tools.items()
+            },
+            **self.tools,
+        }
+
+    @model_validator(mode="after")
+    def validate_aliases(self):
+        if set(self.read_only_tools) & set(self.tools):
+            raise ValueError("MCP tools cannot be configured in both maps")
+        aliases = [policy.alias for policy in self.policies.values()]
+        if len(set(aliases)) != len(aliases):
+            raise ValueError("MCP aliases must be unique")
+        for alias in aliases:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", alias):
+                raise ValueError("MCP alias must be a Luau identifier")
+            if alias in {
+                "and",
+                "break",
+                "continue",
+                "do",
+                "else",
+                "elseif",
+                "end",
+                "false",
+                "for",
+                "function",
+                "if",
+                "in",
+                "local",
+                "nil",
+                "not",
+                "or",
+                "repeat",
+                "return",
+                "then",
+                "true",
+                "until",
+                "while",
+            }:
+                raise ValueError("MCP alias cannot be a Luau keyword")
+            if len(f"mcp_{self.name}__{alias}") > 64:
+                raise ValueError("MCP exported tool name exceeds 64 characters")
+        return self
 
 
 class Settings(BaseSettings):
@@ -167,9 +271,8 @@ class Settings(BaseSettings):
     # Comma-separated hosts a plan callback_url may target even though they are
     # private (e.g. the LAN address of the agent that created the plan).
     callback_allowed_hosts: str = ""  # RITESMITH_CALLBACK_ALLOWED_HOSTS
-    # Bearer token required on the API (except /health, /metrics and /trama/execute).
-    # Unset = API open (development only; a warning is logged at startup).
-    api_token: str | None = None  # RITESMITH_API_TOKEN
+    # Bearer token for /artifacts and /executions. Other routes need network protection.
+    api_token: str | None = Field(default=None, repr=False)  # RITESMITH_API_TOKEN
     # Secret for server-issued approval tokens (falls back to api_token, then trama_token).
     approval_secret: str | None = None  # RITESMITH_APPROVAL_SECRET
 
@@ -179,6 +282,23 @@ class Settings(BaseSettings):
 
     # CASP re-planning
     casp_max_replan_attempts: int = 2
+
+    # External MCP servers; only explicitly classified tools are bridged.
+    mcp_servers: list[ExternalMCPConfig] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_mcp_names(self):
+        names = set()
+        for server in self.mcp_servers:
+            for policy in server.policies.values():
+                name = f"mcp_{server.name}__{policy.alias}"
+                if name in names:
+                    raise ValueError(f"Duplicate MCP tool name: {name}")
+                names.add(name)
+        return self
+
+    # HTTP MCP fails closed without a service credential. Required on BOTH SSE endpoints.
+    mcp_access_token: str | None = Field(default=None, repr=False)
 
     # Grafana + Prometheus
     grafana_url: str = "http://localhost:3000"  # RITESMITH_GRAFANA_URL

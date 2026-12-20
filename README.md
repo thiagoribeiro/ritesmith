@@ -326,6 +326,116 @@ Providers are the single source of truth for both surfaces: Lua host functions (
 
 Active providers are registered in the artifact registry at startup and returned by `GET /providers`.
 
+### Import external MCP servers
+
+Register each remote server once. RiteSmith discovers the selected tool contracts at
+startup and makes them available both as direct MCP tools (no generation/model call)
+and as real host functions for scripts, generation probes and workflows. This is an opt-in catalog: every selected tool must be classified by the deployment.
+Use least-privilege upstream credentials; MCP annotations are advisory and explicit
+contradictions with the local effect classification are rejected. No discovered
+tool receives permissions automatically.
+
+Example (set on RiteSmith, not in the model prompt):
+
+```bash
+RITESMITH_MCP_SERVERS='[{
+  "name":"grafana",
+  "url":"http://127.0.0.1:8095/sse",
+  "transport":"sse",
+  "read_only_tools":{
+    "search_dashboards":"search_dashboards",
+    "query_prometheus":"query_prometheus"
+  }
+}]'
+```
+
+The legacy `read_only_tools` map remains supported. For per-tool authorization use
+`tools` instead (do not configure the same remote name in both maps):
+
+```json
+{
+  "name": "calendar",
+  "url": "http://calendar-mcp:8080/mcp",
+  "transport": "streamable_http",
+  "tools": {
+    "list_events": {
+      "alias": "list_events",
+      "effect": "read",
+      "profile": "sensitive_personal"
+    },
+    "create_event": {
+      "alias": "create_event",
+      "effect": "write",
+      "profile": "side_effects",
+      "direct": true
+    }
+  }
+}
+```
+
+The alias, effect and profile are required; risk has a server-enforced floor
+(sensitive read/notification at least medium, general write/destructive at least
+high; critical is denied), and optional `risk_level` may raise it. `direct` is a
+separate opt-in (default false in the new map). The entire HTTP MCP endpoint now fails closed unless `RITESMITH_MCP_ACCESS_TOKEN` is
+configured. Set the same dedicated service credential in RiteSmith and the agent client before
+deployment; both SSE connection and message POST must authenticate. Existing
+HTTP MCP clients need this configuration even for reads. Privileged direct calls
+additionally require the tool's explicit `direct` permission. Never put this
+credential in tool arguments. The legacy stdio surface exposes only public reads
+from the imported bridge.
+
+Generation can discover all permitted contracts, but live probes cannot call
+privileged tools. In Luau, use fully qualified `tools.mcp_calendar.create_event(...)`
+references. Validation uses fixtures; approved artifact execution grants only the
+concrete referenced capabilities in its runtime profile, and rejects ungranted
+calls (including computed capability names). Risk is recomputed before execution,
+so a declaration of low risk cannot bypass approval. Privileged legacy Lua calls
+are denied. Approved Trama executions receive capability- and execution-bound
+signed grants on the matching RiteSmith callbacks. The shared Trama credential
+alone cannot invoke privileged imported tools; canceled plans are refused.
+The grants authorize the approved workflow procedure, not each dynamic input.
+No exactly-once external write guarantee is implied.
+
+the agent client keeps the ordinary `run_script` read-only. For immediate complex effects
+the text agent can prepare a script without executing it, then use the existing
+version approval path after explicit confirmation. Imported direct privileged
+tools also require text-channel confirmation; they are not automatically added to
+voice. Voice still has the previously authorized public read-only path.
+
+Use the upstream tool names as keys; values are stable Luau-safe aliases. For a
+Streamable HTTP endpoint use `"transport":"streamable_http"`. Optional `headers`
+are deployment secrets, never model inputs. The URL must be reachable from the
+RiteSmith process/container. A restart refreshes discovery; failed discovery does
+not advertise the missing tools. Protect the MCP endpoint on a trusted network;
+upstream credentials are not per-user.
+
+| Surface | Example |
+|---|---|
+| Direct MCP | `mcp_grafana__query_prometheus` (same discovered input schema) |
+| Script / generation probe / workflow | `mcp_grafana.query_prometheus` (`tools.mcp_grafana.query_prometheus({...})` in Luau) |
+
+Both return `{data}`: structured MCP data when present, otherwise parsed JSON
+from a single text item, plain text, or a list of text items. The bridge deliberately
+does not duplicate the payload as raw text.
+Media-only results are not supported by this JSON bridge. Upstream errors fail the
+call, and the response size is bounded. One upstream client session per configured
+server is reused across both paths. Isolated script validators receive the
+discovered contracts and use fixtures, not live MCP calls.
+
+In the agent client, put the exported direct names in `ritesmith.direct_tools`, and explicitly
+select the subset for voice in `ritesmith.voice_direct_tools`. After testing, remove
+the corresponding legacy entry under the agent client's `mcp_servers`; one integration is then
+configured in RiteSmith. Keep the original native Grafana provider available until
+existing scripts have been migrated, since its names and result contracts differ.
+The direct voice allowlist controls tool exposure, not a per-caller sandbox ACL:
+the existing `run_script` read-only profile can invoke public reads in that profile.
+Only import tools that every caller of each profile may use. The service credential,
+tool grants, profiles and text confirmation do not constitute per-user identity or
+a multi-tenant authorization system.
+Do not expose the bridge through publicly accessible MCP endpoints or allowlist
+tools returning sensitive data for less-trusted callers.
+
+
 ---
 
 ## MCP server

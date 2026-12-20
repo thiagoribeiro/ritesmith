@@ -9,6 +9,7 @@ agent_core connects as a client to GET /mcp/sse.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ from typing import Any
 import httpx
 from mcp.server import Server
 from mcp.server.sse import SseServerTransport
-from mcp.types import CallToolResult, TextContent, Tool
+from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 from starlette.responses import Response
 from starlette.routing import get_route_path
 
@@ -39,16 +40,25 @@ _tool_registry: dict[str, MCPToolDef] = {}
 # ── HTTP client for RiteSmith self-calls (meta-tools) ────────────────────────
 
 
+def _rest_headers() -> dict[str, str]:
+    from ritesmith.config import get_settings
+
+    token = get_settings().api_token
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 async def _post(path: str, body: dict) -> dict:
     async with httpx.AsyncClient(base_url=_BASE, timeout=_TIMEOUT) as c:
-        r = await c.post(path, json=body, headers={"X-Ritesmith-Interface": "mcp"})
+        r = await c.post(
+            path, json=body, headers={"X-Ritesmith-Interface": "mcp", **_rest_headers()}
+        )
         r.raise_for_status()
         return r.json()
 
 
 async def _get(path: str, params: dict | None = None) -> Any:
     async with httpx.AsyncClient(base_url=_BASE, timeout=_TIMEOUT) as c:
-        r = await c.get(path, params=params or {})
+        r = await c.get(path, params=params or {}, headers=_rest_headers())
         r.raise_for_status()
         return r.json()
 
@@ -57,16 +67,32 @@ async def _get(path: str, params: dict | None = None) -> Any:
 
 
 def _build_tools() -> list[Tool]:
-    _tool_registry.clear()
+    registry = {}
     tools: list[Tool] = []
 
     for provider in PROVIDERS:
         if not provider.is_available():
             continue
         for td in provider.mcp_tools():
-            _tool_registry[td.name] = td
+            if td.name in registry:
+                raise ValueError(f"Duplicate MCP tool name: {td.name}")
+            registry[td.name] = td
             tools.append(
-                Tool(name=td.name, description=td.description, inputSchema=td.input_schema)
+                Tool(
+                    name=td.name,
+                    description=td.description,
+                    inputSchema=td.input_schema,
+                    annotations=ToolAnnotations(
+                        readOnlyHint=td.read_only, destructiveHint=td.destructive
+                    )
+                    if td.read_only is not None
+                    else None,
+                    **(
+                        {"_meta": {"ritesmith/privileged": td.privileged}}
+                        if td.privileged is not None
+                        else {}
+                    ),
+                )
             )
 
     _META: list[tuple[str, str, dict]] = [
@@ -202,6 +228,8 @@ def _build_tools() -> list[Tool]:
     for name, description, schema in _META:
         tools.append(Tool(name=name, description=description, inputSchema=schema))
 
+    _tool_registry.clear()
+    _tool_registry.update(registry)
     return tools
 
 
@@ -285,15 +313,33 @@ class _MCPApp:
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             return
+        from ritesmith.config import get_settings
+        from ritesmith.runtime.external_mcp_policy import direct_authenticated
+
+        secret = get_settings().mcp_access_token
+        supplied = dict(scope.get("headers", [])).get(b"authorization", b"")
+        if not secret:
+            # HTTP MCP exposes powerful tools, including generation/execution.
+            # Refuse the entire network surface until a service token is configured.
+            await Response(status_code=503)(scope, receive, send)
+            return
+        authorized = hmac.compare_digest(supplied, f"Bearer {secret}".encode())
+        if not authorized:
+            await Response(status_code=401)(scope, receive, send)
+            return
         # Starlette 1.x passes the full path in scope["path"]; use get_route_path()
         # to get the remaining path relative to the mount point.
         path: str = get_route_path(scope)
         log.info("MCP dispatch: path=%r", path)
         if path == "/sse":
-            async with sse_transport.connect_sse(scope, receive, send) as streams:
-                await _mcp_server.run(
-                    streams[0], streams[1], _mcp_server.create_initialization_options()
-                )
+            token = direct_authenticated.set(authorized)
+            try:
+                async with sse_transport.connect_sse(scope, receive, send) as streams:
+                    await _mcp_server.run(
+                        streams[0], streams[1], _mcp_server.create_initialization_options()
+                    )
+            finally:
+                direct_authenticated.reset(token)
         elif path.startswith("/messages/"):
             await sse_transport.handle_post_message(scope, receive, send)
         else:

@@ -42,13 +42,13 @@ from ritesmith.workflows.semantic import SEMANTIC_RULES
 
 log = logging.getLogger(__name__)
 
-AGENT_VERSION = "agent-loop-v3"
+AGENT_VERSION = "agent-loop-v4"
 _RESULT_LIMIT = 6000  # characters of a tool result shown back to the model
 
 AGENT_SYSTEM = """\
 You build automations for RiteSmith. Output is EITHER a Trama workflow (a semantic plan, for
 anything with waits, schedules, polling, several steps over time or parallel calls) OR one
-Luau script (pure computation, or a single immediate read/act that returns a result).
+Luau script (pure computation or one-shot reads/acts that return a result without durable waits).
 Prefer the simplest artifact that does the job.
 
 Work like an engineer with tools, not like an autocomplete:
@@ -75,6 +75,15 @@ Deliver what was asked through its capability, never as returned text: a report,
 or file → report.write_html (return its path); a message → telegram.send; a device change →
 home.execute. Unknown metric names, API fields or units are discovered with try_capability
 (e.g. list Prometheus metric names) — not a reason to refuse.
+For ad hoc metrics analysis, discover the metric, labels, units and counter/gauge semantics
+with the available capability contracts and bounded read-only probes. Prefer the imported
+MCP integration when configured (find_capabilities for its real names); otherwise use the
+native Grafana tools. Do not invent names or require the caller to write PromQL. Privileged external MCP tools are described by their contracts only; never probe writes or sensitive reads.
+Use fully-qualified tools.mcp_namespace.alias({...}) references for privileged script calls.
+Perform aggregation
+over the full population in PromQL before limiting results (e.g. topk separately from mean).
+Resolve relative time windows at execution, using the requested/local timezone, so a
+reused script answers today's request rather than replaying an old observation.
 Ambiguous targets: if the request names a kind of device ("o ar", "a luz") and more than one
 device of that kind matches without a room or name in the request, do NOT pick one — a
 wrong physical action is worse than a question. submit(kind="refuse") with a reason that
@@ -147,9 +156,10 @@ _TOOLS: list[dict] = [
             "description": (
                 "Run a READ-ONLY capability now to learn real data before building: e.g. "
                 "grafana.query_prometheus to find a metric name "
-                "({query: 'count by (__name__)({__name__=~\".*loss.*\"})'}), web.fetch_json to "
+                "({expr: 'count by (__name__)({__name__=~\".*loss.*\"})'}), web.fetch_json to "
                 "see an API's shape, market.* for a current price. Only grafana.*, web.*, "
-                "market.*, runtime.* and stat.* are allowed; results are truncated."
+                "market.*, runtime.*, stat.* and explicitly configured read-only MCP tools are allowed; "
+                "results are truncated."
             ),
             "parameters": {
                 "type": "object",
@@ -301,9 +311,9 @@ _TOOLS: list[dict] = [
 
 # Responses API shape; strict=False because plan/params/responses are open objects.
 @cache
-def _response_tools() -> list[dict]:
+def _response_tools(script_only: bool = False) -> list[dict]:
     """Tool definitions with deployment hints filled in (resolved once: prompt-cache stable)."""
-    return [
+    tools = [
         {
             "type": "function",
             "name": t["function"]["name"],
@@ -312,12 +322,39 @@ def _response_tools() -> list[dict]:
             "strict": False,
         }
         for t in _TOOLS
+        if not script_only or t["function"]["name"] not in _WORKFLOW_ONLY_TOOLS
     ]
+    if script_only:
+        submit = next(t for t in tools if t["name"] == "submit")
+        submit["parameters"]["properties"]["kind"]["enum"] = ["script", "refuse"]
+    return tools
 
 
-def _static_system() -> str:
+_WORKFLOW_ONLY_TOOLS = frozenset(
+    {"use_template", "validate_workflow", "simulate_workflow", "compile_workflow"}
+)
+
+
+def _static_system(script_only: bool = False) -> str:
     from ritesmith.llm import prompts
 
+    if script_only:
+        return "\n".join(
+            [
+                hints.fill(AGENT_SYSTEM),
+                (
+                    "SCRIPT-ONLY ENDPOINT: submit only a Luau script or refuse. Workflow, template "
+                    "and durable wait instructions above do not apply. Discover the data and contracts "
+                    "yourself, check the script with representative cases, and return a result. "
+                    "Respect the requested runtime profile and never perform effects during discovery."
+                ),
+                "LUAU RULES:\n"
+                + prompts.luau_generation_system(False).replace(
+                    "Respond with valid JSON matching the schema in the user message — nothing else.",
+                    "Scripts are passed to check_script/submit as a string.",
+                ),
+            ]
+        )
     examples = {p: semantic_example(p) for p in ("linear", "bounded_polling", "parallel")}
     return "\n".join(
         [
@@ -343,6 +380,7 @@ class AgentGeneration:
         language: str,
         input_schema: dict | None = None,
         output_schema: dict | None = None,
+        script_only: bool = False,
     ):
         self.provider = provider
         self.settings = provider.settings
@@ -350,6 +388,7 @@ class AgentGeneration:
         self.registry = {c["capability_name"]: c for c in capabilities if c.get("capability_name")}
         self.profile = profile
         self.language = language
+        self.script_only = script_only
         self.template_definition: dict | None = None
         self.template_name: str | None = None
         self.transcript: list[dict] = []
@@ -443,14 +482,26 @@ class AgentGeneration:
         }
 
     def try_capability(self, name: str, args: dict | None = None) -> dict:
-        from ritesmith.runtime.host_functions import get_capability
+        from ritesmith.runtime.host_functions import get_capability, get_functions_for_profile
+        from ritesmith.runtime.providers import provider_for
         from ritesmith.runtime.providers.base import invoke_capability
+        from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
 
-        if name.split(".", 1)[0] not in _PROBE_NAMESPACES or name not in self.registry:
+        namespace = name.split(".", 1)[0]
+        provider = provider_for(namespace)
+        policy = provider.policy_for(name) if isinstance(provider, ExternalMCPProvider) else None
+        external_read = (
+            policy is not None
+            and policy.effect == "read"
+            and not policy.privileged
+            and name in get_functions_for_profile(self.profile)
+        )
+        if (namespace not in _PROBE_NAMESPACES and not external_read) or name not in self.registry:
             return {
                 "ok": False,
                 "error": f"{name} is not a read-only capability; allowed namespaces: "
-                + ", ".join(sorted(_PROBE_NAMESPACES)),
+                + ", ".join(sorted(_PROBE_NAMESPACES))
+                + " and configured read-only MCP tools",
             }
         self.probes += 1
         if self.probes > _MAX_PROBES:
@@ -589,6 +640,8 @@ class AgentGeneration:
 
     # ── loop ─────────────────────────────────────────────────────────────────────
     async def _dispatch(self, name: str, args: dict) -> Any:
+        if self.script_only and name in _WORKFLOW_ONLY_TOOLS:
+            return {"ok": False, "error": "This endpoint accepts scripts only"}
         if name in _ISOLATED:
             return await self._isolated(name, args)
         if name == "try_capability":
@@ -669,6 +722,8 @@ class AgentGeneration:
                 "Generation declined: " + (args.get("reason") or "not possible"),
                 details={"retryable": False, "category": "refused"},
             )
+        if self.script_only and kind != "script":
+            return None, {"ok": False, "errors": ["This endpoint accepts scripts only"]}
         if kind == "template":
             if self.template_definition is None:
                 return None, {"ok": False, "errors": ["call use_template successfully first"]}
@@ -716,7 +771,9 @@ class AgentGeneration:
         self.output_schema = output_schema
         from ritesmith.runtime.luau import describe_tools_for_prompt
 
-        model, effort = self.provider.operation_config(self.provider.model, "proposal_workflow")
+        model, effort = self.provider.operation_config(
+            self.provider.model, "proposal_script" if self.script_only else "proposal_workflow"
+        )
         request = {
             "now_local": _now_local(self.settings.local_timezone),
             "goal": goal,
@@ -729,7 +786,7 @@ class AgentGeneration:
                 "tools": describe_tools_for_prompt(self.profile),
             },
         }
-        instructions = _static_system()
+        instructions = _static_system(self.script_only)
         pending: list[dict] = [
             {"role": "user", "content": "REQUEST " + json.dumps(request, ensure_ascii=False)}
         ]
@@ -750,7 +807,7 @@ class AgentGeneration:
                 "model": model,
                 "instructions": instructions,
                 "input": pending,
-                "tools": _response_tools(),
+                "tools": _response_tools(self.script_only),
                 "parallel_tool_calls": True,
                 "max_output_tokens": self.settings.generation_agent_turn_tokens,
                 "store": True,
@@ -941,7 +998,9 @@ def _run_tool(gen: AgentGeneration, name: str, args: dict) -> Any:
 def _isolated_tool(settings, registry, profile, language, input_schema, output_schema, name, args):
     """Worker-process entry: rebuild a provider-less generator and run one tool."""
     from ritesmith.llm.openai_provider import OpenAIProvider
+    from ritesmith.runtime.providers import hydrate_external_mcp_providers
 
+    hydrate_external_mcp_providers(registry)
     provider = OpenAIProvider(settings, client=object())
     gen = AgentGeneration(
         provider,

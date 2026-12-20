@@ -31,8 +31,12 @@ class HttpWorkflowEngineAdapter(WorkflowEngineAdapter):
                 headers=self.headers,
             )
             resp.raise_for_status()
-            data = resp.json()
-            return data["id"]
+            # A successful POST with a corrupt reply may already be running.
+            try:
+                data = resp.json()
+            except ValueError:
+                return ""
+            return data.get("id", "") if isinstance(data, dict) else ""
 
     async def get_steps(self, external_execution_id: str) -> list[dict]:
         """Every step Trama ran for this execution, in order (stepName = node id)."""

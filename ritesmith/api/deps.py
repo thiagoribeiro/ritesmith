@@ -1,4 +1,6 @@
-from fastapi import Depends, Request
+import secrets
+
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ritesmith.config import Settings, get_settings
@@ -12,6 +14,15 @@ from ritesmith.core.workflow_generation import WorkflowGenerationService
 from ritesmith.llm.base import LLMProvider
 from ritesmith.llm.openai_provider import OpenAIProvider
 from ritesmith.storage.postgres import get_db
+
+
+def require_service_token(request: Request, settings: Settings = Depends(get_settings)) -> None:
+    """Authenticate callers of the artifact and execution APIs when configured."""
+    secret = settings.api_token
+    if secret and not secrets.compare_digest(
+        request.headers.get("Authorization", "").encode(), f"Bearer {secret}".encode()
+    ):
+        raise HTTPException(401, "Invalid service token", headers={"WWW-Authenticate": "Bearer"})
 
 
 def get_audit(db: AsyncSession = Depends(get_db)) -> AuditLogger:
