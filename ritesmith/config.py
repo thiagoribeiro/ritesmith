@@ -258,8 +258,7 @@ class Settings(BaseSettings):
 
     # External MCP servers; only explicitly classified tools are bridged.
     mcp_servers: list[ExternalMCPConfig] = Field(default_factory=list)
-    # Service credential required on BOTH SSE endpoints when configured.
-    # Privileged direct MCP calls are disabled without it.
+    # HTTP MCP fails closed without a service credential. Required on BOTH SSE endpoints.
     mcp_access_token: str | None = Field(default=None, repr=False)
 
     # Grafana + Prometheus
