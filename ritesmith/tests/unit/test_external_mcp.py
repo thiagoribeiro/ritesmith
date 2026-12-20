@@ -81,3 +81,139 @@ def test_external_mcp_error_is_not_a_success():
         assert "error" in str(exc)
     else:
         raise AssertionError("upstream errors must not become successful results")
+
+
+def test_privileged_external_mcp_requires_runtime_grant_and_direct_auth():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from ritesmith.runtime.external_mcp_policy import direct_authenticated, grant_execution
+
+    cfg = ExternalMCPConfig(
+        name="calendar",
+        url="http://mcp.example/sse",
+        tools={
+            "create": {
+                "alias": "create", "effect": "write", "profile": "side_effects",
+                "direct": True, "risk_level": "low",
+            },
+            "delete": {
+                "alias": "delete", "effect": "destructive", "profile": "side_effects",
+                "risk_level": "critical", "direct": True,
+            },
+        },
+    )
+    provider = ExternalMCPProvider(cfg)
+    provider.client = Mock()
+    provider.client.list_tools.return_value = [
+        Tool(name="create", inputSchema={"type": "object"},
+             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False)),
+        Tool(name="delete", inputSchema={"type": "object"},
+             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True)),
+    ]
+    provider.client.call.return_value = CallToolResult(
+        content=[TextContent(type="text", text='{"ok":true}')]
+    )
+    provider.discover()
+    host = provider.lua_functions()["mcp_calendar.create"]
+    assert host.profile == "side_effects"
+    assert provider.policy_for(host.name).risk == "high"  # cannot downgrade to low
+    try:
+        host.callable()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("planning/validation cannot mutate")
+    provider.client.call.assert_not_called()
+    with grant_execution({host.name}):
+        assert host.callable()["data"] == {"ok": True}
+    with grant_execution({"mcp_calendar.delete"}):
+        try:
+            provider.lua_functions()["mcp_calendar.delete"].callable()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("critical effects must remain blocked")
+    with patch("ritesmith.runtime.providers.external_mcp.get_settings",
+               return_value=SimpleNamespace(mcp_access_token=None)):
+        assert provider.mcp_tools() == []
+    with patch("ritesmith.runtime.providers.external_mcp.get_settings",
+               return_value=SimpleNamespace(mcp_access_token="test-secret")):
+        (direct,) = provider.mcp_tools()
+        assert direct.read_only is False and direct.privileged
+        try:
+            asyncio.run(direct.fn())
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("an unauthenticated direct client cannot mutate")
+        token = direct_authenticated.set(True)
+        try:
+            assert asyncio.run(direct.fn())["data"] == {"ok": True}
+        finally:
+            direct_authenticated.reset(token)
+    assert provider.client.call.call_count == 2
+
+
+def test_workflow_grant_is_scoped_to_capability_plan_and_endpoint():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from ritesmith.config import Settings
+    from ritesmith.runtime.external_mcp_policy import (
+        bind_workflow_grants, check_workflow_grant, risk_floor, workflow_grants,
+    )
+
+    settings = Settings(public_url="http://rs:8081", approval_secret="test")
+    name = "mcp_home.activate"
+    definition = {"nodes": [{"action": {"request": {
+        "url": "http://rs:8081/trama/execute",
+        "body": {"capability_name": name},
+    }}}]}
+    policy = SimpleNamespace(privileged=True, risk="high")
+    with patch("ritesmith.runtime.external_mcp_policy.policy_for", return_value=policy):
+        assert workflow_grants(definition) == {name}
+        assert risk_floor({name}) == "high"
+        bind_workflow_grants(definition, settings, "exec_a", "plan_a")
+        request = definition["nodes"][0]["action"]["request"]
+        grant = request["headers"]["X-RS-MCP-Grant"]
+        assert check_workflow_grant(settings, "exec_a", "plan_a", name, grant)
+        assert not check_workflow_grant(settings, "exec_a", "plan_a", "mcp_home.delete", grant)
+        assert not check_workflow_grant(settings, "exec_b", "plan_a", name, grant)
+        assert not check_workflow_grant(settings, "exec_a", "plan_b", name, grant)
+        request["url"] = "http://other/trama/execute"
+        try:
+            bind_workflow_grants(definition, settings, "exec_a", "plan_a")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("grant must not be sent to another host")
+
+
+def test_http_mcp_fails_closed_without_service_token_and_rejects_wrong_token():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from ritesmith.api.mcp_handler import mcp_app
+
+    async def request(secret, supplied, path):
+        events = []
+
+        async def send(message):
+            events.append(message)
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        scope = {
+            "type": "http", "method": "GET", "path": path,
+            "headers": [(b"authorization", supplied)],
+        }
+        with patch("ritesmith.config.get_settings",
+                   return_value=SimpleNamespace(mcp_access_token=secret)):
+            await mcp_app(scope, receive, send)
+        return events[0]["status"]
+
+    for path in ("/sse", "/messages/"):
+        assert asyncio.run(request(None, b"", path)) == 503
+        assert asyncio.run(request("expected", b"Bearer wrong", path)) == 401
