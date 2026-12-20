@@ -61,6 +61,9 @@ class MCPToolDef:
     description: str
     input_schema: dict  # JSON Schema object
     fn: Callable  # async callable(**kwargs) -> Any
+    read_only: bool | None = None
+    destructive: bool | None = None
+    privileged: bool | None = None
 
 
 class ToolProvider(ABC):
