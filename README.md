@@ -326,6 +326,61 @@ Providers are the single source of truth for both surfaces: Lua host functions (
 
 Active providers are registered in the artifact registry at startup and returned by `GET /providers`.
 
+### Import external MCP servers
+
+Register each remote server once. RiteSmith discovers the selected tool contracts at
+startup and makes them available both as direct MCP tools (no generation/model call)
+and as real host functions for scripts, generation probes and workflows. This is an
+opt-in catalog: the deployment must explicitly attest that each selected tool is
+read-only and use least-privilege upstream credentials. MCP annotations are advisory;
+explicit destructive/non-read-only annotations are rejected. It does not automatically
+grant write, private-data or approval capabilities.
+
+Example (set on RiteSmith, not in the model prompt):
+
+```bash
+RITESMITH_MCP_SERVERS='[{
+  "name":"grafana",
+  "url":"http://127.0.0.1:8095/sse",
+  "transport":"sse",
+  "read_only_tools":{
+    "search_dashboards":"search_dashboards",
+    "query_prometheus":"query_prometheus"
+  }
+}]'
+```
+
+Use the upstream tool names as keys; values are stable Luau-safe aliases. For a
+Streamable HTTP endpoint use `"transport":"streamable_http"`. Optional `headers`
+are deployment secrets, never model inputs. The URL must be reachable from the
+RiteSmith process/container. A restart refreshes discovery; failed discovery does
+not advertise the missing tools. Protect the MCP endpoint on a trusted network;
+upstream credentials are not per-user.
+
+| Surface | Example |
+|---|---|
+| Direct MCP | `mcp_grafana__query_prometheus` (same discovered input schema) |
+| Script / generation probe / workflow | `mcp_grafana.query_prometheus` (`tools.mcp_grafana.query_prometheus({...})` in Luau) |
+
+Both return `{data, text}`: structured MCP data when present, otherwise parsed
+JSON from a single text item or text itself; `text` keeps the original text items.
+Media-only results are not supported by this JSON bridge. Upstream errors fail the
+call, and the response size is bounded. One upstream client session per configured
+server is reused across both paths. Isolated script validators receive the
+discovered contracts and use fixtures, not live MCP calls.
+
+For R2D2, put the exported direct names in `ritesmith.direct_tools`, and explicitly
+select the subset for voice in `ritesmith.voice_direct_tools`. After testing, remove
+the corresponding legacy entry under R2D2's `mcp_servers`; one integration is then
+configured in RiteSmith. Keep the original native Grafana provider available until
+existing scripts have been migrated, since its names and result contracts differ.
+The direct voice allowlist controls tool exposure, not a per-caller sandbox ACL:
+the existing `run_script` read-only profile can invoke all imported read-only
+capabilities. Only import tools that every caller of that profile may use.
+Do not expose the bridge through publicly accessible MCP endpoints or allowlist
+tools returning sensitive data for less-trusted callers.
+
+
 ---
 
 ## MCP server
