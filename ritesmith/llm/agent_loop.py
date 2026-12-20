@@ -78,7 +78,9 @@ home.execute. Unknown metric names, API fields or units are discovered with try_
 For ad hoc metrics analysis, discover the metric, labels, units and counter/gauge semantics
 with the available capability contracts and bounded read-only probes. Prefer the imported
 MCP integration when configured (find_capabilities for its real names); otherwise use the
-native Grafana tools. Do not invent names or require the caller to write PromQL. Perform aggregation
+native Grafana tools. Do not invent names or require the caller to write PromQL. Privileged external MCP tools are described by their contracts only; never probe writes or sensitive reads.
+Use fully-qualified tools.mcp_namespace.alias({...}) references for privileged script calls.
+Perform aggregation
 over the full population in PromQL before limiting results (e.g. topk separately from mean).
 Resolve relative time windows at execution, using the requested/local timezone, so a
 reused script answers today's request rather than replaying an old observation.
@@ -481,8 +483,10 @@ class AgentGeneration:
         from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
 
         namespace = name.split(".", 1)[0]
+        provider = provider_for(namespace)
+        policy = provider.policy_for(name) if isinstance(provider, ExternalMCPProvider) else None
         external_read = (
-            isinstance(provider_for(namespace), ExternalMCPProvider)
+            policy is not None and policy.effect == "read" and not policy.privileged
             and name in get_functions_for_profile(self.profile)
         )
         if (namespace not in _PROBE_NAMESPACES and not external_read) or name not in self.registry:
