@@ -10,6 +10,7 @@ matches a built-in replaces it. A plugin that fails to load is logged and skippe
 without a rebuild.
 """
 
+import asyncio
 import logging
 import os
 from importlib.metadata import entry_points
@@ -88,6 +89,14 @@ def _build() -> list[ToolProvider]:
                 PLUGIN_SOURCES[plugin.namespace],
             )
             providers.append(plugin)
+    from ritesmith.config import get_settings
+    from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
+
+    for config in get_settings().mcp_servers:
+        provider = ExternalMCPProvider(config)
+        if any(existing.namespace == provider.namespace for existing in providers):
+            raise ValueError(f"Duplicate provider namespace: {provider.namespace}")
+        providers.append(provider)
     disabled = {
         n.strip()
         for n in os.environ.get("RITESMITH_DISABLED_PROVIDERS", "").split(",")
@@ -103,6 +112,42 @@ def provider_for(namespace: str) -> ToolProvider | None:
 
 
 PROVIDERS: list[ToolProvider] = _build()
+
+
+async def initialize_external_mcp_providers() -> None:
+    """Discover contracts before startup registration/serving, not during imports."""
+    from ritesmith.runtime.host_functions import refresh_provider_functions
+    from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
+
+    async def initialize(provider):
+        try:
+            await asyncio.to_thread(provider.discover)
+        except Exception:
+            log.warning("External MCP discovery failed: %s", provider.namespace)
+        refresh_provider_functions(provider)
+
+    await asyncio.gather(
+        *(initialize(p) for p in PROVIDERS if isinstance(p, ExternalMCPProvider))
+    )
+
+
+async def close_external_mcp_providers() -> None:
+    from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
+
+    await asyncio.gather(
+        *(asyncio.to_thread(p.client.close) for p in PROVIDERS if isinstance(p, ExternalMCPProvider))
+    )
+
+
+def hydrate_external_mcp_providers(registry: dict) -> None:
+    """Spawned validator processes receive the discovery snapshot, not live credentials/calls."""
+    from ritesmith.runtime.host_functions import refresh_provider_functions
+    from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
+
+    for provider in PROVIDERS:
+        if isinstance(provider, ExternalMCPProvider):
+            provider.hydrate(registry)
+            refresh_provider_functions(provider)
 
 __all__ = [
     "ENTRY_POINT_GROUP",
