@@ -261,12 +261,21 @@ async def invoke_tool(name: str, arguments: dict | None) -> list[TextContent]:
 
 
 async def main() -> None:
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            server.create_initialization_options(),
-        )
+    from ritesmith.runtime.providers import (
+        close_external_mcp_providers,
+        initialize_external_mcp_providers,
+    )
+
+    await initialize_external_mcp_providers()
+    try:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(
+                read_stream,
+                write_stream,
+                server.create_initialization_options(),
+            )
+    finally:
+        await close_external_mcp_providers()
 
 
 if __name__ == "__main__":
