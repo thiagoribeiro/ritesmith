@@ -445,6 +445,9 @@ class WorkflowGenerationService:
                     },
                 )
 
+            from ritesmith.runtime.external_mcp_policy import risk_floor, workflow_grants
+
+            external_risk = risk_floor(workflow_grants(last_definition))
             # 6. Persist if requested and valid
             if req.save and valid and final_response:
                 artifact_orm, artifact_version_orm = await self.registry.create_artifact(
@@ -453,7 +456,7 @@ class WorkflowGenerationService:
                     content=json.dumps(last_definition),
                     description=final_response.description,
                     tags=["workflow", "trama"],
-                    risk_level="low",
+                    risk_level=external_risk,
                     generated_by_plan_id=plan_id,
                 )
                 await self.db.commit()
@@ -521,6 +524,7 @@ class WorkflowGenerationService:
                 content=json.dumps(last_definition) if last_definition else "{}",
                 description=final_response.description if final_response else None,
                 tags=["workflow", "trama"],
+                risk_level=external_risk,
                 generated_by_plan_id=plan_id,
                 validation=validation,
                 created_at=now,
