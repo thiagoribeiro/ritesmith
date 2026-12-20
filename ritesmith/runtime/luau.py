@@ -18,6 +18,7 @@ Erros são mapeados para os mesmos prefixos do sandbox Lua ("Runtime error:",
 """
 
 import asyncio
+import contextvars
 import functools
 import inspect
 import logging
@@ -537,7 +538,7 @@ async def _call_tool(rt, call, loop) -> tuple[bool, object]:
             "TypeError: tools take a single table of named arguments, e.g. tools.ns.fn({ x = 1 })"
         )
     timeout_ms = get_settings().luau_tool_timeout_ms
-    fut = loop.run_in_executor(_get_io_executor(), _invoke, fn, positional, args)
+    fut = loop.run_in_executor(_get_io_executor(), contextvars.copy_context().run, _invoke, fn, positional, args)
     try:
         if timeout_ms and timeout_ms > 0:
             return True, await asyncio.wait_for(fut, timeout_ms / 1000)
