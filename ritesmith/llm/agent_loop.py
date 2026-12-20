@@ -155,7 +155,8 @@ _TOOLS: list[dict] = [
                 "grafana.query_prometheus to find a metric name "
                 "({expr: 'count by (__name__)({__name__=~\".*loss.*\"})'}), web.fetch_json to "
                 "see an API's shape, market.* for a current price. Only grafana.*, web.*, "
-                "market.*, runtime.* and stat.* are allowed; results are truncated."
+                "market.*, runtime.*, stat.* and explicitly configured read-only MCP tools are allowed; "
+                "results are truncated."
             ),
             "parameters": {
                 "type": "object",
@@ -473,14 +474,21 @@ class AgentGeneration:
         }
 
     def try_capability(self, name: str, args: dict | None = None) -> dict:
-        from ritesmith.runtime.host_functions import get_capability
+        from ritesmith.runtime.host_functions import get_capability, get_functions_for_profile
+        from ritesmith.runtime.providers import provider_for
         from ritesmith.runtime.providers.base import invoke_capability
+        from ritesmith.runtime.providers.external_mcp import ExternalMCPProvider
 
-        if name.split(".", 1)[0] not in _PROBE_NAMESPACES or name not in self.registry:
+        namespace = name.split(".", 1)[0]
+        external_read = (
+            isinstance(provider_for(namespace), ExternalMCPProvider)
+            and name in get_functions_for_profile(self.profile)
+        )
+        if (namespace not in _PROBE_NAMESPACES and not external_read) or name not in self.registry:
             return {
                 "ok": False,
                 "error": f"{name} is not a read-only capability; allowed namespaces: "
-                + ", ".join(sorted(_PROBE_NAMESPACES)),
+                + ", ".join(sorted(_PROBE_NAMESPACES)) + " and configured read-only MCP tools",
             }
         self.probes += 1
         if self.probes > _MAX_PROBES:
@@ -978,6 +986,9 @@ def _isolated_tool(settings, registry, profile, language, input_schema, output_s
     """Worker-process entry: rebuild a provider-less generator and run one tool."""
     from ritesmith.llm.openai_provider import OpenAIProvider
 
+    from ritesmith.runtime.providers import hydrate_external_mcp_providers
+
+    hydrate_external_mcp_providers(registry)
     provider = OpenAIProvider(settings, client=object())
     gen = AgentGeneration(
         provider,
