@@ -76,8 +76,9 @@ or file → report.write_html (return its path); a message → telegram.send; a 
 home.execute. Unknown metric names, API fields or units are discovered with try_capability
 (e.g. list Prometheus metric names) — not a reason to refuse.
 For ad hoc metrics analysis, discover the metric, labels, units and counter/gauge semantics
-with grafana.list_dashboards, grafana.get_dashboard and bounded grafana.query_prometheus
-probes; do not invent names or require the caller to write PromQL. Perform aggregation
+with the available capability contracts and bounded read-only probes. Prefer the imported
+MCP integration when configured (find_capabilities for its real names); otherwise use the
+native Grafana tools. Do not invent names or require the caller to write PromQL. Perform aggregation
 over the full population in PromQL before limiting results (e.g. topk separately from mean).
 Resolve relative time windows at execution, using the requested/local timezone, so a
 reused script answers today's request rather than replaying an old observation.
