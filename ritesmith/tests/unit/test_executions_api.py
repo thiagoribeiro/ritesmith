@@ -132,13 +132,22 @@ async def test_idempotency_returns_same_execution(exec_client, lua_artifact_id):
         "/executions",
         json={
             "artifact_id": lua_artifact_id,
-            "input": {"value": 99},  # different input — should be ignored
+            "input": {"value": 7},
             "idempotency_key": key,
         },
     )
     assert r1.status_code == 201
     assert r2.status_code == 201
     assert r1.json()["execution_id"] == r2.json()["execution_id"]
+    conflict = await exec_client.post(
+        "/executions",
+        json={
+            "artifact_id": lua_artifact_id,
+            "input": {"value": 99},
+            "idempotency_key": key,
+        },
+    )
+    assert conflict.status_code == 409
 
 
 # ------------------------------------------------------------------

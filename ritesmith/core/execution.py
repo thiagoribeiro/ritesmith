@@ -17,6 +17,7 @@ Fluxo:
 """
 
 import asyncio
+import json
 import logging
 import time
 from datetime import UTC, datetime
@@ -27,7 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ritesmith.config import Settings
 from ritesmith.core.approval import verify_approval_token
 from ritesmith.core.audit import AuditLogger
-from ritesmith.core.exceptions import NotFoundError
+from ritesmith.core.exceptions import ConflictError, NotFoundError
+from ritesmith.core.idempotency import IdempotencyService
 from ritesmith.core.ids import generate_id
 from ritesmith.core.policy import PolicyEngine
 from ritesmith.observability.metrics import (
@@ -93,11 +95,12 @@ class ExecutionService:
         return self.luau_runtime if artifact_type == "luau_script" else self.lua_runtime
 
     async def create_execution(self, req: CreateExecutionRequest) -> Execution:
-        # 1. Idempotency
-        if req.idempotency_key:
-            existing = await self._find_by_idempotency_key(req.idempotency_key)
+        # Existing executions predate the reservation table. Check them first.
+        key = req.idempotency_key
+        if key:
+            existing = await self._find_by_idempotency_key(key)
             if existing:
-                return self._orm_to_schema(existing)
+                return self._replay(existing, req)
 
         # 2. Verify artifact exists
         pair = await self.registry.get_artifact_with_version(req.artifact_id, req.version)
@@ -121,8 +124,19 @@ class ExecutionService:
             approval_token=req.approval_token,
             created_at=now,
         )
+        if key:
+            reservations = IdempotencyService(self.db)
+            duplicate, previous_id = await reservations.check_or_create(key, "executions")
+            if duplicate:
+                existing = await self._find_by_idempotency_key(key)
+                if not existing or existing.execution_id != previous_id:
+                    raise ConflictError("Inconsistent execution reservation")
+                return self._replay(existing, req)
         self.db.add(exec_orm)
         await self.db.flush()
+        if key:
+            # Complete the key → execution mapping in the same transaction.
+            await reservations.mark_complete(key, "executions", execution_id)
 
         # 4. Policy evaluation
         _exec_start = time.perf_counter()
@@ -208,6 +222,11 @@ class ExecutionService:
                 execution_id,
                 payload={"artifact_id": req.artifact_id, "dry_run": req.dry_run},
             )
+
+        # Publish the reservation before any external effect. If the worker dies,
+        # a replay returns the same in-flight record instead of running it again.
+        if key:
+            await self.db.commit()
 
         try:
             if artifact_orm.artifact_type == "trama_workflow":
@@ -600,6 +619,8 @@ class ExecutionService:
             adapter = HttpWorkflowEngineAdapter(self.settings.workflow_engine_url)
             delegation = DelegationService(adapter)
             delegated_id = await delegation.delegate(definition, input_data)
+            if not isinstance(delegated_id, str) or not delegated_id.strip():
+                raise RuntimeError("Missing workflow execution receipt")
             exec_orm.delegated_execution_id = delegated_id
             exec_orm.status = ExecutionStatus.waiting
             exec_orm.finished_at = None
@@ -614,23 +635,30 @@ class ExecutionService:
                     },
                 )
         else:
-            delegated_id = generate_id("trama")
-            exec_orm.delegated_execution_id = delegated_id
-            exec_orm.status = ExecutionStatus.waiting
-            exec_orm.finished_at = None
-            if self.audit:
-                await self.audit.log_event(
-                    "execution.delegated",
-                    "execution",
-                    exec_orm.execution_id,
-                    payload={"delegated_id": delegated_id},
-                )
+            raise RuntimeError("Workflow delegation is disabled or missing an engine URL")
 
     async def _find_by_idempotency_key(self, key: str) -> ExecutionORM | None:
         result = await self.db.execute(
-            select(ExecutionORM).where(ExecutionORM.idempotency_key == key)
+            select(ExecutionORM).where(ExecutionORM.idempotency_key == key).limit(2)
         )
-        return result.scalar_one_or_none()
+        rows = result.scalars().all()
+        if len(rows) > 1:
+            raise ConflictError("Ambiguous historical idempotency key")
+        return rows[0] if rows else None
+
+    def _replay(self, existing: ExecutionORM, req: CreateExecutionRequest) -> Execution:
+        if (
+            existing.artifact_id != req.artifact_id
+            or (req.version is not None and existing.artifact_version != req.version)
+            or (req.runtime is not None and existing.runtime != req.runtime)
+            or existing.plan_id != req.plan_id
+            or existing.dry_run != req.dry_run
+            or existing.approval_token != req.approval_token
+            or json.dumps(existing.input_json, sort_keys=True)
+            != json.dumps(req.input, sort_keys=True)
+        ):
+            raise ConflictError("Idempotency key already used for another request")
+        return self._orm_to_schema(existing)
 
     def _orm_to_schema(self, orm: ExecutionORM) -> Execution:
         return Execution(

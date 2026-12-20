@@ -30,7 +30,7 @@ def _log_task_error(task: asyncio.Task) -> None:
         log.error("background_task_failed task=%s: %s", task.get_name(), exc, exc_info=exc)
 
 
-async def _auto_execute(artifact_id: str, plan_id: str) -> None:
+async def _auto_execute(artifact_id: str, plan_id: str, version: int | None = None) -> None:
     """Fire-and-forget: run artifact via ExecutionService with a fresh DB session."""
     try:
         from sqlalchemy import select
@@ -46,6 +46,8 @@ async def _auto_execute(artifact_id: str, plan_id: str) -> None:
             result = await db.execute(select(PlanORM).where(PlanORM.plan_id == plan_id))
             plan_orm = result.scalar_one_or_none()
 
+            if not plan_orm or plan_orm.status not in (PlanStatus.approved, PlanStatus.executing):
+                return
             # Pass continuation state (from cron chain spawn) as Trama execution payload
             continuation_input = (plan_orm.context or {}).get("continuation") if plan_orm else None
 
@@ -53,7 +55,9 @@ async def _auto_execute(artifact_id: str, plan_id: str) -> None:
             exec_ = await svc.create_execution(
                 CreateExecutionRequest(
                     artifact_id=artifact_id,
+                    version=version,
                     plan_id=plan_id,
+                    idempotency_key=f"plan:{plan_id}:{artifact_id}",
                     input={**continuation_input, "continuation": continuation_input}
                     if continuation_input
                     else None,
@@ -67,12 +71,13 @@ async def _auto_execute(artifact_id: str, plan_id: str) -> None:
                 bool(continuation_input),
             )
 
-            # Transition plan to executing when delegation is waiting on Trama
-            if (
-                exec_.status in ("waiting", "running")
-                and plan_orm
-                and plan_orm.status == PlanStatus.approved
-            ):
+            # A callback or cancellation can race with submission.
+            await db.refresh(plan_orm, with_for_update=True)
+            if plan_orm.status not in (PlanStatus.approved, PlanStatus.executing):
+                return
+            if exec_.status == "waiting" and (exec_.error or {}).get("requires_approval"):
+                await _finish_from_execution(db, plan_orm, exec_)
+            elif exec_.status == "waiting" and exec_.delegated_execution_id:
                 plan_orm.status = PlanStatus.executing
                 await db.commit()
             # Scripts finish here, and a workflow Trama refused never starts —
@@ -125,7 +130,9 @@ async def create_plan(
     if req.mode == GenerationMode.execute and plan.status == PlanStatus.approved:
         for artifact in plan.artifacts:
             if artifact.artifact_id:
-                t = asyncio.create_task(_auto_execute(artifact.artifact_id, plan.plan_id))
+                t = asyncio.create_task(
+                    _auto_execute(artifact.artifact_id, plan.plan_id, artifact.version)
+                )
                 t.add_done_callback(_log_task_error)
     return plan
 

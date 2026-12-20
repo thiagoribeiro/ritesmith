@@ -271,9 +271,8 @@ class Settings(BaseSettings):
     # Comma-separated hosts a plan callback_url may target even though they are
     # private (e.g. the LAN address of the agent that created the plan).
     callback_allowed_hosts: str = ""  # RITESMITH_CALLBACK_ALLOWED_HOSTS
-    # Bearer token required on the API (except /health, /metrics and /trama/execute).
-    # Unset = API open (development only; a warning is logged at startup).
-    api_token: str | None = None  # RITESMITH_API_TOKEN
+    # Bearer token for /artifacts and /executions. Other routes need network protection.
+    api_token: str | None = Field(default=None, repr=False)  # RITESMITH_API_TOKEN
     # Secret for server-issued approval tokens (falls back to api_token, then trama_token).
     approval_secret: str | None = None  # RITESMITH_APPROVAL_SECRET
 
@@ -286,6 +285,18 @@ class Settings(BaseSettings):
 
     # External MCP servers; only explicitly classified tools are bridged.
     mcp_servers: list[ExternalMCPConfig] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_mcp_names(self):
+        names = set()
+        for server in self.mcp_servers:
+            for policy in server.policies.values():
+                name = f"mcp_{server.name}__{policy.alias}"
+                if name in names:
+                    raise ValueError(f"Duplicate MCP tool name: {name}")
+                names.add(name)
+        return self
+
     # HTTP MCP fails closed without a service credential. Required on BOTH SSE endpoints.
     mcp_access_token: str | None = Field(default=None, repr=False)
 

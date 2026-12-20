@@ -137,6 +137,17 @@ async def trama_execute(
                 input=req.input,
             )
         )
+        if exec_.status != "succeeded":
+            # An empty 200 lets Trama advance despite rejection or missing approval.
+            # An effect may already have been sent, so use a non-retryable response.
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "execution_id": exec_.execution_id,
+                    "status": exec_.status,
+                    "requires_approval": bool((exec_.error or {}).get("requires_approval")),
+                },
+            )
         return TramaExecuteResponse(output=exec_.output or {})
 
     raise HTTPException(status_code=422, detail="Either capability_name or artifact_id is required")

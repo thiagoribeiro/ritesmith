@@ -40,16 +40,25 @@ _tool_registry: dict[str, MCPToolDef] = {}
 # ── HTTP client for RiteSmith self-calls (meta-tools) ────────────────────────
 
 
+def _rest_headers() -> dict[str, str]:
+    from ritesmith.config import get_settings
+
+    token = get_settings().api_token
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 async def _post(path: str, body: dict) -> dict:
     async with httpx.AsyncClient(base_url=_BASE, timeout=_TIMEOUT) as c:
-        r = await c.post(path, json=body, headers={"X-Ritesmith-Interface": "mcp"})
+        r = await c.post(
+            path, json=body, headers={"X-Ritesmith-Interface": "mcp", **_rest_headers()}
+        )
         r.raise_for_status()
         return r.json()
 
 
 async def _get(path: str, params: dict | None = None) -> Any:
     async with httpx.AsyncClient(base_url=_BASE, timeout=_TIMEOUT) as c:
-        r = await c.get(path, params=params or {})
+        r = await c.get(path, params=params or {}, headers=_rest_headers())
         r.raise_for_status()
         return r.json()
 
@@ -58,14 +67,16 @@ async def _get(path: str, params: dict | None = None) -> Any:
 
 
 def _build_tools() -> list[Tool]:
-    _tool_registry.clear()
+    registry = {}
     tools: list[Tool] = []
 
     for provider in PROVIDERS:
         if not provider.is_available():
             continue
         for td in provider.mcp_tools():
-            _tool_registry[td.name] = td
+            if td.name in registry:
+                raise ValueError(f"Duplicate MCP tool name: {td.name}")
+            registry[td.name] = td
             tools.append(
                 Tool(
                     name=td.name,
@@ -217,6 +228,8 @@ def _build_tools() -> list[Tool]:
     for name, description, schema in _META:
         tools.append(Tool(name=name, description=description, inputSchema=schema))
 
+    _tool_registry.clear()
+    _tool_registry.update(registry)
     return tools
 
 
