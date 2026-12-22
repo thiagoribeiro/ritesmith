@@ -124,6 +124,17 @@ class DelayedAction(_Closed):
     failure_notify: str | None = Field(default=None, min_length=1, max_length=1000)
 
 
+class DirectCall(_Closed):
+    """Run one capability call now, as a plan ("cria esse evento"). The caller fixed the
+    capability and its input, so nothing is left to interpret. A privileged capability
+    makes the plan need approval: it runs behind the approval gate."""
+
+    capability: str = Field(
+        min_length=3, max_length=120, pattern=r"^[A-Za-z0-9_]+\.[A-Za-z_][A-Za-z0-9_]*$"
+    )
+    input: dict = Field(default_factory=dict)
+
+
 class Repeat(_Closed):
     every: int = Field(ge=1, le=120)
     unit: Literal["days", "weeks", "months", "years"]
@@ -489,6 +500,15 @@ def delayed_action_workflow(spec: DelayedAction, base_url: str) -> dict:
     return {"name": "delayed_action", "version": "1.0.0", "entrypoint": "wait", "nodes": nodes}
 
 
+def direct_call_workflow(spec: DirectCall, base_url: str) -> dict:
+    return {
+        "name": "direct_call",
+        "version": "1.0.0",
+        "entrypoint": "call",
+        "nodes": [_task(base_url, "call", spec.capability, spec.input, "end")],
+    }
+
+
 def scheduled_reminder_workflow(
     spec: ScheduledReminder, base_url: str, now: datetime | None = None
 ) -> dict:
@@ -557,6 +577,8 @@ TEMPLATES: dict[str, Template] = {
     "delayed_action": Template(
         DelayedAction, delayed_action_workflow, ("home.execute", "telegram.send"), verify=False
     ),
+    # The capability is the caller's; workflow validation checks that it exists.
+    "direct_call": Template(DirectCall, direct_call_workflow, (), verify=False),
 }
 
 # Fields that only make sense for a time-based request. presence_reminder ignores them,
