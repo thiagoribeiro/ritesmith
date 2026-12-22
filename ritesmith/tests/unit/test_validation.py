@@ -93,7 +93,7 @@ end
     result = await pipeline.run(script, "luau_script", profile="readonly_network")
     # http.request é permitido em readonly_network
     allowed_primitives_check = next(
-        (c for c in result.checks if c.name == "luau_tools_in_profile"), None
+        (c for c in result.checks if c.name == "tools_in_profile"), None
     )
     assert allowed_primitives_check is not None
     assert allowed_primitives_check.status == "passed"
