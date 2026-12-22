@@ -60,7 +60,7 @@ async def test_plan_execute_cannot_bypass_the_token(make_client):
 async def test_workflow_completion_accepts_the_trama_token(db_session, make_client):
     settings = _settings(api_token="svc", trama_token="trama")
     plan = await make_plan(db_session, status="executing")
-    async with make_client(settings=settings) as client:
+    async with make_client(llm=MockPlanLLM(), settings=settings) as client:
         url = f"/plans/{plan.plan_id}/complete"
         assert (await client.post(url, json={"status": "completed"})).status_code == 401
         resp = await client.post(
