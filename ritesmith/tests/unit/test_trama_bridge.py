@@ -65,7 +65,7 @@ async def test_neither_capability_nor_artifact_is_422(make_client):
 async def test_artifact_dispatch_runs_the_script(make_client, db_session):
     artifact, _ = await make_artifact(
         db_session,
-        artifact_type="lua_script",
+        artifact_type="luau_script",
         content="function run(input, context) return { doubled = input.n * 2 } end",
     )
     async with make_client(llm=ScriptedLLM(), settings=_settings()) as client:

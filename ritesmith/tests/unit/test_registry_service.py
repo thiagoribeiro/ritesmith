@@ -11,7 +11,7 @@ async def test_create_artifact_defaults(db_session):
     svc = RegistryService(db_session)
     artifact, version = await svc.create_artifact(
         name="normalize_whitespace",
-        artifact_type="lua_script",
+        artifact_type="luau_script",
         content="function run(input) return {result = input.text} end",
         description="Normalizes whitespace",
         tags=["text", "transform"],
@@ -19,7 +19,7 @@ async def test_create_artifact_defaults(db_session):
 
     assert artifact.artifact_id.startswith("art_")
     assert artifact.name == "normalize_whitespace"
-    assert artifact.artifact_type == "lua_script"
+    assert artifact.artifact_type == "luau_script"
     assert artifact.status == "draft"
     assert artifact.current_version == 1
     expected_hash = hashlib.sha256(
@@ -37,7 +37,7 @@ async def test_get_artifact_with_version(db_session):
     svc = RegistryService(db_session)
     artifact, _ = await svc.create_artifact(
         name="test_art",
-        artifact_type="lua_script",
+        artifact_type="luau_script",
         content="function run(i) return {} end",
     )
 
@@ -60,7 +60,7 @@ async def test_create_new_version(db_session):
     svc = RegistryService(db_session)
     artifact, _v1 = await svc.create_artifact(
         name="my_script",
-        artifact_type="lua_script",
+        artifact_type="luau_script",
         content="function run(i) return {v=1} end",
     )
 
@@ -91,7 +91,7 @@ async def test_update_artifact_status_valid_transition(db_session):
     svc = RegistryService(db_session)
     artifact, _ = await svc.create_artifact(
         name="art",
-        artifact_type="lua_script",
+        artifact_type="luau_script",
         content="function run(i) return {} end",
     )
     assert artifact.status == "draft"
@@ -105,7 +105,7 @@ async def test_update_artifact_status_invalid_transition(db_session):
     svc = RegistryService(db_session)
     artifact, _ = await svc.create_artifact(
         name="art2",
-        artifact_type="lua_script",
+        artifact_type="luau_script",
         content="function run(i) return {} end",
     )
     with pytest.raises(InvalidTransitionError) as exc_info:
@@ -117,12 +117,12 @@ async def test_update_artifact_status_invalid_transition(db_session):
 async def test_list_artifacts_filter_by_type(db_session):
     svc = RegistryService(db_session)
     await svc.create_artifact(
-        name="a1", artifact_type="lua_script", content="function run(i) return {} end"
+        name="a1", artifact_type="luau_script", content="function run(i) return {} end"
     )
     await svc.create_artifact(name="a2", artifact_type="trama_workflow", content="{}")
 
-    lua_arts = await svc.list_artifacts(artifact_type="lua_script")
-    assert all(a.artifact_type == "lua_script" for a in lua_arts)
+    lua_arts = await svc.list_artifacts(artifact_type="luau_script")
+    assert all(a.artifact_type == "luau_script" for a in lua_arts)
 
     wf_arts = await svc.list_artifacts(artifact_type="trama_workflow")
     assert all(a.artifact_type == "trama_workflow" for a in wf_arts)

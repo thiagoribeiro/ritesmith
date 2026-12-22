@@ -1,10 +1,10 @@
-"""Host functions expostas a scripts Lua.
+"""Host functions expostas aos scripts Luau como `tools.<namespace>.<fn>`.
 
-Cada função é um callable Python registrado por nome (ex: "http.get_json").
-O sandbox injeta apenas as funções permitidas pelo runtime profile.
+Cada função é um callable Python registrado por nome (ex: "http.request").
+O runtime Luau injeta apenas as funções permitidas pelo runtime profile.
 
 Profiles:
-  transform_only   — json, text, time. Sem rede.
+  transform_only   — text, time. Sem rede.
   readonly_network — tudo acima + http.request (GET/POST para domínios permitidos).
 """
 
@@ -16,8 +16,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import httpx
-
-from ritesmith.runtime._conversion import lua_to_python
 
 # ------------------------------------------------------------------
 # Configuração de segurança de rede
@@ -96,15 +94,6 @@ _REGISTRY: dict[str, HostFunctionDef] = {}
 
 def _register(name: str, profile: str, fn: Callable) -> None:
     _REGISTRY[name] = HostFunctionDef(name=name, profile=profile, callable=fn)
-
-
-def _json_encode(val) -> str:
-    return _json.dumps(lua_to_python(val))
-
-
-# json.*
-_register("json.encode", "transform_only", _json_encode)
-_register("json.decode", "transform_only", _json.loads)
 
 
 # text.*

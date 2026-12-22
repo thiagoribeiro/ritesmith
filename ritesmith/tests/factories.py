@@ -10,7 +10,6 @@ from ritesmith.registry.service import RegistryService
 
 _counter = itertools.count()
 
-LUA_OK = "function run(input, context) return { ok = true } end"
 LUAU_OK = (
     "function run(input: { [string]: any }, context: { [string]: any }) return { ok = true } end"
 )
@@ -24,7 +23,7 @@ def unique(prefix: str = "t") -> str:
 async def make_artifact(
     db: AsyncSession,
     *,
-    artifact_type: str = "lua_script",
+    artifact_type: str = "luau_script",
     content: str | None = None,
     name: str | None = None,
     description: str | None = None,
@@ -37,9 +36,7 @@ async def make_artifact(
     metadata: dict | None = None,
 ):
     """Creates an artifact (version 1) through RegistryService; returns (artifact, version)."""
-    content = (
-        content if content is not None else (LUAU_OK if artifact_type == "luau_script" else LUA_OK)
-    )
+    content = content if content is not None else LUAU_OK
     return await RegistryService(db).create_artifact(
         name=name or unique("artifact"),
         artifact_type=artifact_type,
@@ -59,7 +56,7 @@ async def make_generation_job(
     *,
     goal: str,
     final_artifact_id: str | None = None,
-    target_type: str = "lua_script",
+    target_type: str = "luau_script",
 ) -> GenerationJob:
     job = GenerationJob(
         generation_id=f"gen_{uuid.uuid4().hex[:20]}",

@@ -27,7 +27,7 @@ async def _high_risk_artifact(client) -> str:
         "/artifacts",
         json={
             "name": "needs_approval",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": SCRIPT,
             "risk_level": "high",
         },

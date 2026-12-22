@@ -118,4 +118,4 @@ class GenerationDispatcher:
                 "reuse_checked": True,
             }
         )
-        return await self._lua.generate_lua(lua_req, plan_id, **kwargs)
+        return await self._lua.generate_script(lua_req, plan_id, **kwargs)

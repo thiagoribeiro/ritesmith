@@ -18,7 +18,6 @@ from pathlib import Path
 import httpx
 
 from ritesmith.config import get_settings
-from ritesmith.runtime._conversion import lua_to_python
 from ritesmith.runtime.providers.base import HostFunctionDef, MCPToolDef, ToolProvider
 
 logger = logging.getLogger(__name__)
@@ -107,9 +106,6 @@ def _send_telegram(title: str, path: str) -> None:
 
 def _write_html(args) -> dict:
     """Write a self-contained HTML report and notify via Telegram."""
-    if hasattr(args, "items"):
-        args = lua_to_python(args)
-
     theme_raw = str(args.get("theme") or "misc")
     desc_raw = str(args.get("description") or args.get("title") or "report")
     title = str(args.get("title") or "Report")
@@ -129,11 +125,7 @@ def _write_html(args) -> dict:
     if not description:
         return {"path": None, "error": f"invalid description: {desc_raw!r}"}
 
-    charts: dict | None = None
-    if charts_raw is not None:
-        converted = lua_to_python(charts_raw) if hasattr(charts_raw, "items") else charts_raw
-        if isinstance(converted, dict):
-            charts = converted
+    charts: dict | None = charts_raw if isinstance(charts_raw, dict) else None
 
     full_path = _compute_path(theme, description)
 
@@ -159,9 +151,6 @@ def _write_html(args) -> dict:
 
 def _path_for(args) -> dict:
     """Return the path a report would be written to without creating the file."""
-    if hasattr(args, "items"):
-        args = lua_to_python(args)
-
     theme = _sanitize_slug(str(args.get("theme") or ""), 30)
     description = _sanitize_slug(str(args.get("description") or ""), 60)
 

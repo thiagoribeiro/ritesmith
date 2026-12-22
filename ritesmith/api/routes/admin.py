@@ -14,11 +14,11 @@ log = logging.getLogger(__name__)
 
 @router.get("/casp/migration-status")
 async def casp_migration_status(db: AsyncSession = Depends(get_db)) -> dict:
-    """Returns how many persisted Lua artifacts still use home.* functions.
+    """Returns how many persisted scripts still use home.* functions.
 
     When pending == 0, the home.* provider can be removed.
     """
-    results = await fts_search(db, "home.", artifact_types=["lua_script"], limit=200)
+    results = await fts_search(db, "home.", artifact_types=["luau_script"], limit=200)
     home_artifacts = [
         {"artifact_id": r.artifact.artifact_id, "name": r.artifact.name}
         for r in results

@@ -263,8 +263,6 @@ def _stats() -> LLMCallStats:
 class MockLuauLLM(LLMProvider):
     """First Luau attempt only fails strict mode; the repair fixes it."""
 
-    supports_luau = True
-
     def __init__(self):
         self.calls: list[str] = []
         self.repair_errors: list[str] = []
@@ -282,25 +280,8 @@ class MockLuauLLM(LLMProvider):
         self.repair_errors = list(validation_errors)
         return RepairResponse(repaired_content=TYPED_MIN, changes_made="typed"), _stats()
 
-    async def generate_lua(self, **kwargs):
-        raise AssertionError("lua path must not be used")
-
-    async def repair_lua(self, **kwargs):
-        raise AssertionError("lua path must not be used")
-
     async def analyze_intent(self, goal="", constraints=None, context=None):
         raise NotImplementedError
-
-
-class MockLuaOnlyLLM(MockLuauLLM):
-    supports_luau = False
-
-    async def generate_lua(self, goal="", **kwargs):
-        self.calls.append("generate_lua")
-        script = "function run(input, context) return { min_price = 1 } end"
-        return LuaGenerationResponse(
-            script=script, name="min_price_lua", description=goal
-        ), _stats()
 
 
 class MockNonstrictLLM(MockLuauLLM):
@@ -342,7 +323,7 @@ GEN_BODY = {
 async def test_generation_in_luau_with_strict_repair(make_client):
     llm = MockLuauLLM()
     async with await make_client(llm) as client:
-        resp = await client.post("/generate/lua", json=GEN_BODY)
+        resp = await client.post("/generate/script", json=GEN_BODY)
     assert resp.status_code == 200, resp.text
     artifact = resp.json()["artifact"]
     assert artifact["artifact_type"] == "luau_script"
@@ -358,7 +339,7 @@ async def test_generation_persists_nonstrict_when_strict_unreachable(make_client
     llm = MockNonstrictLLM()
     async with await make_client(llm) as client:
         resp = await client.post(
-            "/generate/lua", json={**GEN_BODY, "intent": "zqx_luau_nonstrict_persist_777"}
+            "/generate/script", json={**GEN_BODY, "intent": "zqx_luau_nonstrict_persist_777"}
         )
     assert resp.status_code == 200, resp.text
     artifact = resp.json()["artifact"]
@@ -390,20 +371,9 @@ async def test_require_strict_typecheck_fails_generation(db_session):
         constraints={"reuse_policy": "force_new"},
     )
     with pytest.raises(GenerationFailedError, match="No acceptable script"):
-        await svc.generate_lua(req)
+        await svc.generate_script(req)
     count = await db_session.scalar(select(func.count()).select_from(ArtifactORM))
     assert count == 0
-
-
-async def test_generation_falls_back_to_lua_when_llm_lacks_luau(make_client):
-    llm = MockLuaOnlyLLM()
-    async with await make_client(llm) as client:
-        resp = await client.post(
-            "/generate/lua", json={**GEN_BODY, "intent": "zqx_lua_fallback_minimum_993"}
-        )
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["artifact"]["artifact_type"] == "lua_script"
-    assert llm.calls == ["generate_lua"]
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +393,6 @@ async def test_luau_artifact_runs_on_lunardyson(db_session):
     )
     svc = ExecutionService(db=db_session, settings=get_settings())
     svc.registry.get_artifact_with_version = AsyncMock(return_value=(artifact, version))
-    svc.lua_runtime.execute = AsyncMock(side_effect=AssertionError("lupa must not run luau_script"))
 
     result = await svc.create_execution(
         CreateExecutionRequest(artifact_id="art-luau", input={"prices": [5, 2, 9]})

@@ -76,12 +76,6 @@ class ScriptedLLM(LLMProvider):
             raise response
         return response, stats()
 
-    async def generate_lua(self, **kwargs):
-        return self._next("generate_lua", kwargs)
-
-    async def repair_lua(self, **kwargs):
-        return self._next("repair_lua", kwargs)
-
     async def generate_luau(self, **kwargs):
         return self._next("generate_luau", kwargs)
 

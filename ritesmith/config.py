@@ -180,21 +180,11 @@ class Settings(BaseSettings):
     # Embeddings (deferred to V1)
     embeddings_enabled: bool = False
 
-    # Script language for newly generated scripts: "luau" (LunarDyson) or "lua" (lupa).
-    # Existing artifacts always run on the runtime of their own artifact_type. "luau"
-    # falls back to "lua" when the lunardyson package is not installed.
-    script_language: Literal["lua", "luau"] = "luau"
     # When true, a program that only fails the strict Luau type check after the repair
     # budget is a generation FAILURE. When false (default), it is persisted as
     # certification="nonstrict" and the PolicyEngine requires approval to run it.
     require_strict_typecheck: bool = False
-    # When true, a requested script_language="luau" with the lunardyson package
-    # missing is a hard startup failure instead of a silent fallback to "lua" —
-    # set this in production so the isolation guarantee never changes unnoticed.
-    require_luau: bool = False
-
-    # Lua runtime (lua_timeout_ms / lua_memory_limit_mb also bound Luau executions)
-    lua_enabled: bool = True
+    # Luau script budgets (names kept for existing deployments' env vars)
     lua_timeout_ms: int = 1000
     lua_memory_limit_mb: int = 32
     # Threads that run Luau VM steps (CPU). With the async step driver they are held only

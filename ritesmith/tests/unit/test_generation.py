@@ -54,7 +54,7 @@ def _repaired_response() -> LuaGenerationResponse:
 class MockLLMValidOnFirst(LLMProvider):
     """Always returns a valid script/workflow on the first attempt."""
 
-    async def generate_lua(self, goal: str = "", **kwargs):
+    async def generate_luau(self, goal: str = "", **kwargs):
         from ritesmith.llm.base import LuaGenerationResponse
 
         name = goal[:40].lower().replace(" ", "_") if goal else "test_script"
@@ -67,7 +67,7 @@ class MockLLMValidOnFirst(LLMProvider):
             runtime_profile="transform_only",
         ), _stats()
 
-    async def repair_lua(self, **kwargs):
+    async def repair_luau(self, **kwargs):
         raise AssertionError("repair_lua should not be called when first attempt is valid")
 
     async def analyze_intent(self, **kwargs):
@@ -76,7 +76,7 @@ class MockLLMValidOnFirst(LLMProvider):
         return IntentAnalysis(
             requires_lua=True,
             requires_workflow=False,
-            artifact_types=["lua_script"],
+            artifact_types=["luau_script"],
             summary="test",
             domain="general",
             suggested_name="test_cap",
@@ -123,11 +123,11 @@ class MockLLMRepairOnSecond(LLMProvider):
         self.repair_call_count = 0
         self.generate_call_count = 0
 
-    async def generate_lua(self, **kwargs):
+    async def generate_luau(self, **kwargs):
         self.generate_call_count += 1
         return _invalid_response(), _stats()
 
-    async def repair_lua(self, **kwargs):
+    async def repair_luau(self, **kwargs):
         self.repair_call_count += 1
         resp = RepairResponse(
             repaired_content="function run(input, context)\n  return {result = input.value}\nend",
@@ -180,14 +180,14 @@ async def mock_client_repair(db_session, repair_llm):
 
 
 # ------------------------------------------------------------------
-# Tests: POST /generate/lua
+# Tests: POST /generate/script
 # ------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_generate_lua_valid_first_attempt(mock_client_valid):
     resp = await mock_client_valid.post(
-        "/generate/lua",
+        "/generate/script",
         json={
             "intent": "xqz_unique_tokenize_frobulate_zlorp_77",
             "save": False,
@@ -204,7 +204,7 @@ async def test_generate_lua_valid_first_attempt(mock_client_valid):
 @pytest.mark.asyncio
 async def test_generate_lua_repair_loop(mock_client_repair, repair_llm):
     resp = await mock_client_repair.post(
-        "/generate/lua",
+        "/generate/script",
         json={
             "intent": "return the input value",
             "save": False,
@@ -219,7 +219,7 @@ async def test_generate_lua_repair_loop(mock_client_repair, repair_llm):
 @pytest.mark.asyncio
 async def test_generate_lua_save_creates_artifact(mock_client_valid):
     resp = await mock_client_valid.post(
-        "/generate/lua",
+        "/generate/script",
         json={
             "intent": "multiply input by two and save",
             "save": True,
@@ -237,11 +237,11 @@ async def test_generate_lua_save_creates_artifact(mock_client_valid):
 async def test_generate_lua_reuse(mock_client_valid):
     """Second request with same intent should reuse the artifact."""
     payload = {"intent": "compute hash of the input string for reuse test", "save": True}
-    r1 = await mock_client_valid.post("/generate/lua", json=payload)
+    r1 = await mock_client_valid.post("/generate/script", json=payload)
     assert r1.status_code == 200
     first_id = r1.json()["artifact"]["artifact_id"]
 
-    r2 = await mock_client_valid.post("/generate/lua", json=payload)
+    r2 = await mock_client_valid.post("/generate/script", json=payload)
     assert r2.status_code == 200
     d2 = r2.json()
     assert d2["reused"] is True
@@ -308,7 +308,7 @@ class _MediumRiskLLM(LLMProvider):
         self._tests = tests
         self.gen_tests_called = False
 
-    async def generate_lua(self, goal: str = "", **kwargs):
+    async def generate_luau(self, goal: str = "", **kwargs):
         return LuaGenerationResponse(
             script="function run(input, context)\n  return {result = input.value * 2}\nend",
             name=goal[:40].lower().replace(" ", "_") or "double",
@@ -321,7 +321,7 @@ class _MediumRiskLLM(LLMProvider):
         self.gen_tests_called = True
         return list(self._tests), _stats()
 
-    async def repair_lua(self, **kwargs):
+    async def repair_luau(self, **kwargs):
         raise AssertionError("repair must not run: the script is valid")
 
     async def analyze_intent(self, **kwargs):
@@ -342,7 +342,7 @@ async def _generate_direct(db_session, llm, intent):
         output_schema=_OUT_R,
         constraints={"reuse_policy": "force_new"},
     )
-    return await svc.generate_lua(req)
+    return await svc.generate_script(req)
 
 
 async def _artifact_count(db_session, name):
@@ -393,18 +393,16 @@ async def test_medium_risk_with_failing_generated_test_drives_repair(db_session)
 
 
 # ------------------------------------------------------------------
-# P0.5: explicit Luau requirement at startup
+# Luau is the only script runtime: it is required at startup
 # ------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_require_luau_fails_startup_when_lunardyson_missing(monkeypatch):
+async def test_startup_fails_when_lunardyson_missing(monkeypatch):
     from ritesmith.api.app import _lifespan, create_app
     from ritesmith.config import get_settings
     from ritesmith.runtime import luau
 
-    monkeypatch.setenv("RITESMITH_SCRIPT_LANGUAGE", "luau")
-    monkeypatch.setenv("RITESMITH_REQUIRE_LUAU", "true")
     get_settings.cache_clear()
     monkeypatch.setattr(luau, "luau_available", lambda: False)
 
@@ -412,19 +410,6 @@ async def test_require_luau_fails_startup_when_lunardyson_missing(monkeypatch):
     with pytest.raises(RuntimeError, match="lunardyson"):
         async with _lifespan(app):
             pass
-
-
-def test_missing_luau_without_require_falls_back_to_lua(monkeypatch):
-    # require_luau=false → no startup error; language quietly resolves to lua.
-    from ritesmith.config import get_settings
-    from ritesmith.runtime import luau
-
-    monkeypatch.setenv("RITESMITH_SCRIPT_LANGUAGE", "luau")
-    monkeypatch.setenv("RITESMITH_REQUIRE_LUAU", "false")
-    get_settings.cache_clear()
-    monkeypatch.setattr(luau, "luau_available", lambda: False)
-
-    assert luau.effective_script_language(get_settings()) == "lua"
 
 
 @pytest.mark.asyncio
@@ -453,7 +438,7 @@ async def test_typed_script_generation_uses_agent_after_reuse_check(monkeypatch)
         constraints={"runtime_profile": "readonly_network", "reuse_policy": "prefer_reuse"},
     )
     with pytest.raises(AgentReached):
-        await svc.generate_lua(req, recall=[])
+        await svc.generate_script(req, recall=[])
     reuse.assert_awaited_once()
     agent.assert_awaited_once()
     assert agent.call_args.kwargs["script_only"] is True
@@ -462,5 +447,5 @@ async def test_typed_script_generation_uses_agent_after_reuse_check(monkeypatch)
     agent.reset_mock()
     reusable = object()
     reuse.return_value = reusable
-    assert await svc.generate_lua(req, recall=[]) is reusable
+    assert await svc.generate_script(req, recall=[]) is reusable
     agent.assert_not_awaited()

@@ -10,7 +10,7 @@ ALLOW = PolicyDecisionValue.allow
 DENY = PolicyDecisionValue.deny
 APPROVE = PolicyDecisionValue.require_approval
 
-SCRIPT_TYPES = ["lua_script", "luau_script", "trama_workflow"]
+SCRIPT_TYPES = ["luau_script", "luau_script", "trama_workflow"]
 
 
 def _engine(**overrides) -> PolicyEngine:
@@ -127,7 +127,7 @@ def test_effective_risk(declared, profile, manual, expected):
 def test_manual_device_control_script_cannot_self_declare_low_risk():
     req = {
         "operation": "execute",
-        "artifact_type": "lua_script",
+        "artifact_type": "luau_script",
         "risk_level": "low",
         "runtime_profile": "trusted_internal",
     }
@@ -140,7 +140,7 @@ async def test_manual_artifact_through_api_waits_for_approval(client):
         "/artifacts",
         json={
             "name": "manual_trusted_low",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(input, context) return { ok = true } end",
             "risk_level": "low",
             "metadata": {"runtime_profile": "trusted_internal", "source": "generated"},

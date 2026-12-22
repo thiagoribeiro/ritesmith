@@ -45,7 +45,7 @@ async def test_lua_generation_produces_valid_script(e2e_client):
     will contain the same keywords and FTS reuse will succeed in test 3.
     """
     resp = await e2e_client.post(
-        "/generate/lua",
+        "/generate/script",
         json={
             "intent": "Celsius to Fahrenheit temperature conversion",
             "save": True,
@@ -67,7 +67,7 @@ async def test_lua_generation_produces_valid_script(e2e_client):
 
     assert data["reused"] is False
     artifact = data["artifact"]
-    assert artifact["artifact_type"] == "lua_script"
+    assert artifact["artifact_type"] == "luau_script"
     assert artifact["artifact_id"].startswith("art_")
     assert artifact["status"] in ("draft", "validated")
     assert artifact["content"] is not None
@@ -119,7 +119,7 @@ async def test_lua_reuse_returns_existing_artifact(e2e_client):
     the LLM-generated description saved in scenario 1.
     """
     resp = await e2e_client.post(
-        "/generate/lua",
+        "/generate/script",
         json={
             "intent": "Celsius to Fahrenheit temperature conversion",
             "save": False,
@@ -328,7 +328,7 @@ end
         "/validate",
         json={
             "content": script,
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "input_schema": {
                 "type": "object",
                 "properties": {"values": {"type": "array", "items": {"type": "number"}}},
@@ -364,7 +364,7 @@ end
         "/validate",
         json={
             "content": malicious,
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
         },
     )
     assert resp.status_code == 200, resp.text

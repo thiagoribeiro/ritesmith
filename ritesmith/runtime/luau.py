@@ -7,14 +7,13 @@ ou da assinatura Python para as funções do núcleo.
 
 Cada thread do executor mantém um lunardyson.Runtime selado por (profile,
 timeout, memória): o runtime não é thread-safe, mas é reaproveitado entre
-execuções. Timeout, memória e sandbox são aplicados pela própria lib — não há
-thread "zumbi" como no sandbox do lupa.
+execuções. Timeout, memória e sandbox são aplicados pela própria lib.
 
 Os tipos Luau para o checker (`ld_check`) são derivados dos JSON Schemas que o
 RiteSmith já tem: `input_schema`/`output_schema` dos providers e da requisição.
 
-Erros são mapeados para os mesmos prefixos do sandbox Lua ("Runtime error:",
-"Syntax/load error:") para que o self-heal do ExecutionService funcione igual.
+Erros são mapeados para os prefixos "Runtime error:" / "Syntax/load error:",
+que acionam o self-heal do ExecutionService.
 """
 
 import asyncio
@@ -39,8 +38,6 @@ from ritesmith.runtime.host_functions import get_functions_for_profile, registry
 
 log = logging.getLogger(__name__)
 
-# json.* existe só para o Lua (as tools do Luau já trocam tabelas).
-_EXCLUDED_NAMESPACES = {"json"}
 
 # Classe de efeito por tier de profile — metadado para os budgets do LunarDyson.
 _EFFECT_BY_TIER = {
@@ -106,18 +103,6 @@ def luau_available() -> bool:
         log.warning("lunardyson not available (%s); luau scripts cannot run", e)
         return False
     return True
-
-
-def effective_script_language(settings: Settings | None = None) -> str:
-    """Language for newly generated scripts: settings.script_language, or "lua" as fallback."""
-    settings = settings or get_settings()
-    if settings.script_language == "luau" and luau_available():
-        return "luau"
-    return "lua"
-
-
-def script_artifact_type(language: str) -> str:
-    return "luau_script" if language == "luau" else "lua_script"
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +269,7 @@ def luau_tools_for_profile(profile: str) -> dict:
     return {
         name: fn_def
         for name, fn_def in get_functions_for_profile(profile).items()
-        if name.count(".") == 1 and name.split(".")[0] not in _EXCLUDED_NAMESPACES
+        if name.count(".") == 1
     }
 
 
@@ -627,7 +612,7 @@ def normalize_output(value, schema):
 
 
 class LuauScriptRuntime:
-    """Same interface as LuaScriptRuntime, for luau_script artifacts."""
+    """The script runtime: executes luau_script artifacts on LunarDyson."""
 
     def __init__(self, settings: Settings):
         self.default_timeout_ms = settings.lua_timeout_ms

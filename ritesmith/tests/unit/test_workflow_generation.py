@@ -760,10 +760,10 @@ _REPAIRED_WORKFLOW = {
 
 
 class MockWorkflowLLMValidOnFirst(LLMProvider):
-    async def generate_lua(self, **kwargs) -> tuple[LuaGenerationResponse, LLMCallStats]:
+    async def generate_luau(self, **kwargs) -> tuple[LuaGenerationResponse, LLMCallStats]:
         raise NotImplementedError
 
-    async def repair_lua(self, **kwargs):
+    async def repair_luau(self, **kwargs):
         raise NotImplementedError
 
     async def analyze_intent(self, goal: str = "", **kwargs):
@@ -792,10 +792,10 @@ class MockWorkflowLLMRepairOnSecond(LLMProvider):
     def __init__(self):
         self.repair_call_count = 0
 
-    async def generate_lua(self, **kwargs):
+    async def generate_luau(self, **kwargs):
         raise NotImplementedError
 
-    async def repair_lua(self, **kwargs):
+    async def repair_luau(self, **kwargs):
         raise NotImplementedError
 
     async def analyze_intent(self, **kwargs):

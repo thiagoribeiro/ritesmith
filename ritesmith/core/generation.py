@@ -22,12 +22,9 @@ from ritesmith.observability.generation import current_trace, outcome, stage
 from ritesmith.registry.models import GenerationAttempt, GenerationJob
 from ritesmith.registry.search import SearchResult, fts_search
 from ritesmith.registry.service import RegistryService
-from ritesmith.runtime.host_functions import list_names_for_profile
 from ritesmith.runtime.luau import (
     describe_tools_for_prompt,
-    effective_script_language,
     luau_available,
-    script_artifact_type,
     script_type_declarations,
 )
 from ritesmith.schemas.artifact import (
@@ -50,10 +47,8 @@ def _is_strict_clean(validation) -> bool:
     return any(c.name == "strict_type_check" and c.status == "passed" for c in validation.checks)
 
 
-def _certification(language: str, strict_clean: bool) -> str:
-    """strict | nonstrict (luau) | lua (legacy)."""
-    if language != "luau":
-        return "lua"
+def _certification(strict_clean: bool) -> str:
+    """strict | nonstrict, from the Luau type checker."""
     return "strict" if strict_clean else "nonstrict"
 
 
@@ -86,7 +81,7 @@ class GenerationService:
         self.audit = audit
 
     @bounded_generation
-    async def generate_lua(
+    async def generate_script(
         self,
         req: GenerateScriptRequest,
         plan_id: str | None = None,
@@ -104,8 +99,9 @@ class GenerationService:
             constraints["required_capabilities"] = req.required_capabilities
         profile = constraints.get("runtime_profile", "transform_only")
         reuse_policy = constraints.get("reuse_policy", "prefer_reuse")
-        language = self._resolve_language(req)
-        artifact_type = script_artifact_type(language)
+        self._require_luau()
+        language = "luau"
+        artifact_type = "luau_script"
         trace = current_trace.get()
         if trace is not None:
             trace.artifact_types.add(artifact_type)
@@ -118,17 +114,17 @@ class GenerationService:
                 recall = await fts_search(
                     self.db,
                     req.intent,
-                    artifact_types=["luau_script", "lua_script"],
+                    artifact_types=["luau_script"],
                     limit=max(5, self.settings.reuse_recall_limit),
                 )
 
-        # 1+2+3. Reuse check — a working script is reusable whatever its language,
-        # but only if it is contract-compatible with this request and relevant.
+        # 1+2+3. Reuse check — a working script is reusable only if it is
+        # contract-compatible with this request and relevant.
         if not reuse_checked and (
             reuse := await check_reuse(
                 self.db,
                 req.intent,
-                ["luau_script", "lua_script"],
+                ["luau_script"],
                 reuse_policy,
                 self.audit,
                 input_schema=req.input_schema,
@@ -146,7 +142,6 @@ class GenerationService:
         # Reuse is checked first and supplied proposals must never be regenerated.
         if (
             initial is None
-            and language == "luau"
             and self.settings.generation_mode == "agent"
             and getattr(self.llm, "supports_agent", False)
         ):
@@ -177,7 +172,7 @@ class GenerationService:
             initial = (proposal.script, stats)
             initial_tests = (proposal._test_cases, proposal._tests_attempted)
 
-        # Similar artifacts for few-shot prompt context (same language only)
+        # Similar artifacts for few-shot prompt context
         search_results = [r for r in recall if r.artifact.artifact_type == artifact_type][:5]
 
         # 3. Record the generation job
@@ -186,10 +181,8 @@ class GenerationService:
             "generation job created",
             extra={"job_id": job.generation_id, "goal": req.intent[:80], "language": language},
         )
-        allowed_fns = list_names_for_profile(profile)
-        if language == "luau":
-            tool_descriptions = describe_tools_for_prompt(profile)
-            type_declarations = script_type_declarations(req.input_schema, req.output_schema)
+        tool_descriptions = describe_tools_for_prompt(profile)
+        type_declarations = script_type_declarations(req.input_schema, req.output_schema)
         similar_dicts = [
             {"name": r.artifact.name, "content": r.version.content if r.version else ""}
             for r in search_results[:2]
@@ -236,7 +229,7 @@ class GenerationService:
             if attempt == 1 and initial is not None:
                 llm_response, stats = initial
                 script = llm_response.script
-            elif language == "luau" and (attempt == 1 or last_script is None):
+            elif attempt == 1 or last_script is None:
                 try:
                     llm_response, stats = await active_llm.generate_luau(
                         goal=req.intent,
@@ -269,38 +262,20 @@ class GenerationService:
                         )
                     raise
                 script = llm_response.script
-            elif attempt == 1 or last_script is None:
-                llm_response, stats = await active_llm.generate_lua(
-                    goal=req.intent,
-                    input_schema=req.input_schema,
-                    output_schema=req.output_schema,
-                    allowed_host_functions=allowed_fns,
-                    similar_artifacts=similar_dicts,
-                    constraints=constraints,
-                )
-                script = llm_response.script
             else:
                 # Feed strict warnings to the repair too, so the loop tries to reach a
                 # strict-clean (certified) program before settling for nonstrict.
                 errors = list(last_validation.errors) if last_validation else []
-                if language == "luau" and last_validation:
+                if last_validation:
                     errors += last_validation.warnings
-                if language == "luau":
-                    repair_resp, stats = await active_llm.repair_luau(
-                        original_goal=req.intent,
-                        current_script=last_script,
-                        validation_errors=errors,
-                        attempt_number=attempt,
-                        tool_descriptions=tool_descriptions,
-                        type_declarations=type_declarations,
-                    )
-                else:
-                    repair_resp, stats = await active_llm.repair_lua(
-                        original_goal=req.intent,
-                        current_script=last_script,
-                        validation_errors=errors,
-                        attempt_number=attempt,
-                    )
+                repair_resp, stats = await active_llm.repair_luau(
+                    original_goal=req.intent,
+                    current_script=last_script,
+                    validation_errors=errors,
+                    attempt_number=attempt,
+                    tool_descriptions=tool_descriptions,
+                    type_declarations=type_declarations,
+                )
                 script = repair_resp.repaired_content
                 llm_response = LuaGenerationResponse(
                     script=script,
@@ -400,9 +375,7 @@ class GenerationService:
             # script is both valid and strict-clean. At exhaustion the caller still
             # accepts a nonstrict-valid script (certification="nonstrict"), unless
             # require_strict_typecheck forces a generation failure.
-            if language == "luau":
-                return validation.valid and _is_strict_clean(validation)
-            return validation.valid
+            return validation.valid and _is_strict_clean(validation)
 
         try:
             performed = await run_repair_loop(
@@ -422,11 +395,11 @@ class GenerationService:
             # types/tests). Strict type errors are reported as warnings and decide the
             # certification tier, not validity.
             strict_clean = _is_strict_clean(last_validation)
-            certification = _certification(language, strict_clean)
+            certification = _certification(strict_clean)
             # require_strict_typecheck: a luau program that only clears nonstrict is a
             # generation failure; otherwise it is persisted as certification="nonstrict"
             # and the PolicyEngine will require approval to run it.
-            require_strict = self.settings.require_strict_typecheck and language == "luau"
+            require_strict = self.settings.require_strict_typecheck
             # P0.3: a medium+ risk script with no executed test cases (caller or
             # generated) is not accepted — this is an acceptance gate, not a
             # validity failure, so it does not drive the repair loop.
@@ -543,12 +516,10 @@ class GenerationService:
     # Helpers privados
     # ------------------------------------------------------------------
 
-    def _resolve_language(self, req: GenerateScriptRequest) -> str:
-        language = req.language or effective_script_language(self.settings)
-        if language == "luau" and not (luau_available() and self.llm.supports_luau):
-            log.warning("luau requested but unavailable (lib or LLM provider); generating lua")
-            return "lua"
-        return "luau" if language == "luau" else "lua"
+    def _require_luau(self) -> None:
+        """Scripts are Luau only. No fallback: a missing runtime is a configuration error."""
+        if not luau_available():
+            raise GenerationFailedError("Luau runtime (lunardyson) is not installed")
 
     async def _create_job(
         self, req: GenerateScriptRequest, plan_id: str | None, artifact_type: str
@@ -592,7 +563,7 @@ class GenerationService:
         gen_response: LuaGenerationResponse | None,
         validation: ValidationResult | None,
         plan_id: str | None,
-        certification: str = "lua",
+        certification: str = "nonstrict",
     ) -> Artifact:
         now = datetime.now(UTC)
         meta = {"certification": certification}

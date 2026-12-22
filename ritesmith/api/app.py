@@ -47,22 +47,15 @@ async def _lifespan(app: FastAPI):
     logging.getLogger("ritesmith").setLevel(logging.INFO)
     log = logging.getLogger(__name__)
 
-    from ritesmith.runtime.luau import effective_script_language, luau_available
+    from ritesmith.runtime.luau import luau_available
 
     settings = get_settings()
-    if settings.script_language == "luau" and not luau_available():
-        if settings.require_luau:
-            raise RuntimeError(
-                "RITESMITH_SCRIPT_LANGUAGE=luau and RITESMITH_REQUIRE_LUAU=true, but the "
-                "lunardyson package is not installed. Refusing to start and silently fall "
-                "back to the lua (lupa) sandbox, which has different isolation guarantees. "
-                "Install lunardyson or set RITESMITH_REQUIRE_LUAU=false."
-            )
-        log.warning(
-            "script_language=luau requested but lunardyson is missing; generating lua",
+    if not luau_available():
+        # Scripts run only on Luau (LunarDyson). There is no other runtime to fall back to.
+        raise RuntimeError(
+            "The lunardyson package is not installed; RiteSmith cannot run scripts. "
+            "Install it (see deploy/wheels/README.md)."
         )
-    else:
-        log.info("new scripts are generated in %s", effective_script_language(settings))
 
     if not settings.api_token:
         log.warning("RITESMITH_API_TOKEN is not set: the REST API accepts unauthenticated calls")
@@ -90,12 +83,12 @@ async def _lifespan(app: FastAPI):
     except Exception as e:
         log.warning("Provider registration failed at startup: %s", e)
 
-    # CASP migration check — warn if persisted Lua artifacts still use home.*
+    # CASP migration check — warn if persisted scripts still use home.*
     try:
         from ritesmith.registry.search import fts_search
 
         async for db in get_db():
-            results = await fts_search(db, "home.", artifact_types=["lua_script"], limit=10)
+            results = await fts_search(db, "home.", artifact_types=["luau_script"], limit=10)
             home_count = sum(
                 1
                 for r in results
@@ -123,10 +116,6 @@ async def _lifespan(app: FastAPI):
         reaper.cancel()
         await app.state.llm_provider.close()
         # Drain executors and DB pool even if the application exits with an error.
-        log.info("shutdown: draining Lua sandbox executor")
-        from ritesmith.runtime.sandbox import _EXECUTOR
-
-        _EXECUTOR.shutdown(wait=True, cancel_futures=False)
         from ritesmith.runtime.luau import shutdown_executor
 
         shutdown_executor()

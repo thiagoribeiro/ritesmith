@@ -71,7 +71,7 @@ def test_profile_subset_is_by_host_function_set():
     assert not compat.profile_subset("readonly_network", "transform_only")
 
 
-def _result(artifact_type="lua_script", profile="transform_only", risk="low", out=None, inp=None):
+def _result(artifact_type="luau_script", profile="transform_only", risk="low", out=None, inp=None):
     return SearchResult(
         artifact=SimpleNamespace(artifact_id="art_x", artifact_type=artifact_type),
         version=SimpleNamespace(
@@ -85,7 +85,7 @@ def _result(artifact_type="lua_script", profile="transform_only", risk="low", ou
 
 
 def test_is_compatible_cross_language_scripts_are_interchangeable():
-    r = _result(artifact_type="lua_script", out=NUM_OUT)
+    r = _result(artifact_type="luau_script", out=NUM_OUT)
     assert compat.is_compatible(
         r,
         request_input_schema=None,
@@ -104,7 +104,7 @@ def test_is_compatible_rejects_higher_profile_and_risk():
         request_output_schema=NUM_OUT,
         requested_profile="transform_only",
         allowed_risk="low",
-        requested_type="lua_script",
+        requested_type="luau_script",
     )
 
 
@@ -124,10 +124,10 @@ class _JudgeLLM(LLMProvider):
         self.seen = candidates
         return self._choice, LLMCallStats(model="mock")
 
-    async def generate_lua(self, **kwargs):
+    async def generate_luau(self, **kwargs):
         raise AssertionError("generation must not run on a reuse hit")
 
-    async def repair_lua(self, **kwargs):
+    async def repair_luau(self, **kwargs):
         raise AssertionError
 
     async def analyze_intent(self, **kwargs):
@@ -149,7 +149,7 @@ async def test_reuse_returns_compatible_candidate_chosen_by_judge(db_session):
     resp = await check_reuse(
         db_session,
         token,
-        ["luau_script", "lua_script"],
+        ["luau_script", "luau_script"],
         "prefer_reuse",
         input_schema=IN_VALUE,
         output_schema=NUM_OUT,
@@ -178,7 +178,7 @@ async def test_reuse_rejects_contract_incompatible_candidate_before_judge(db_ses
     resp = await check_reuse(
         db_session,
         token,
-        ["luau_script", "lua_script"],
+        ["luau_script", "luau_script"],
         "prefer_reuse",
         input_schema=IN_VALUE,
         output_schema=NUM_OUT,
@@ -203,7 +203,7 @@ async def test_reuse_judge_can_decline_compatible_candidate(db_session):
     resp = await check_reuse(
         db_session,
         token,
-        ["luau_script", "lua_script"],
+        ["luau_script", "luau_script"],
         "prefer_reuse",
         input_schema=IN_VALUE,
         output_schema=NUM_OUT,
@@ -229,7 +229,7 @@ async def test_reuse_deterministic_mode_skips_judge(db_session):
     resp = await check_reuse(
         db_session,
         token,
-        ["luau_script", "lua_script"],
+        ["luau_script", "luau_script"],
         "prefer_reuse",
         input_schema=IN_VALUE,
         output_schema=NUM_OUT,
@@ -243,7 +243,7 @@ async def test_reuse_deterministic_mode_skips_judge(db_session):
 
 
 async def test_reuse_force_new_returns_none(db_session):
-    resp = await check_reuse(db_session, "anything", ["lua_script"], "force_new")
+    resp = await check_reuse(db_session, "anything", ["luau_script"], "force_new")
     assert resp is None
 
 
@@ -259,13 +259,11 @@ async def test_required_input_reuses_one_pinned_script_with_fresh_values(db_sess
         runtime_profile="readonly_network",
         content="function run(input, context) return { result = input.value * 2 } end",
     )
-    settings = get_settings().model_copy(
-        update={"reuse_llm_judge": False, "script_language": "lua"}
-    )
+    settings = get_settings().model_copy(update={"reuse_llm_judge": False})
     async with make_client(llm=MockPlanLLM(), settings=settings) as client:
         for value in (21, 7):
             generation = await client.post(
-                "/generate/lua",
+                "/generate/script",
                 json={
                     "intent": token,
                     "save": True,

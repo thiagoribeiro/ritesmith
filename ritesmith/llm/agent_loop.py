@@ -1073,7 +1073,7 @@ def _capabilities_of(definition: dict) -> list[str]:
 def _proposal(*, workflow=None, script=None, summary="", language="luau") -> GenerationProposal:
     types = []
     if script is not None:
-        types.append("lua_script" if language == "lua" else "luau_script")
+        types.append("luau_script")
     if workflow is not None:
         types.append("trama_workflow")
     analysis = IntentAnalysis(

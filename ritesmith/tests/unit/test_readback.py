@@ -189,7 +189,7 @@ def test_plan_readback_skips_non_workflows_and_survives_bad_content():
     )
     settings = Settings(local_timezone="America/Sao_Paulo")
     text = plan_readback(
-        [art("lua_script", "return 1"), art("trama_workflow", json.dumps(wf))], NOW, settings
+        [art("luau_script", "return 1"), art("trama_workflow", json.dumps(wf))], NOW, settings
     )
     assert text.startswith("• Quando bia chegar em casa")
     assert plan_readback([art("trama_workflow", "{not json")], NOW, settings) is None

@@ -70,9 +70,7 @@ async def test_automatic_workflow_does_not_generate_and_cancel_lua_tests(db_sess
             workflow=workflow_response(SLEEP_WORKFLOW),
         ),
     )
-    response = await GenerationDispatcher(
-        db_session, llm, Settings(script_language="lua")
-    ).dispatch(
+    response = await GenerationDispatcher(db_session, llm, Settings()).dispatch(
         GenerateRequest(
             intent="Remind me in five minutes", constraints={"reuse_policy": "force_new"}
         )
@@ -92,7 +90,7 @@ async def test_deferred_script_still_gets_independent_tests(db_session):
         .queue(
             "propose",
             GenerationProposal(
-                analysis=IntentAnalysis(artifact_types=["lua_script"]),
+                analysis=IntentAnalysis(artifact_types=["luau_script"]),
                 script=script_response(
                     "function run(input, context) return {result=42} end", risk_assessment="medium"
                 ),
@@ -100,9 +98,7 @@ async def test_deferred_script_still_gets_independent_tests(db_session):
         )
         .queue("generate_tests", [{"input": {}, "expected_output": {"result": 42}}])
     )
-    response = await GenerationDispatcher(
-        db_session, llm, Settings(script_language="lua")
-    ).dispatch(
+    response = await GenerationDispatcher(db_session, llm, Settings()).dispatch(
         GenerateRequest(intent="monitor a number", constraints={"reuse_policy": "force_new"})
     )
     assert response.validation.valid

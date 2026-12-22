@@ -17,7 +17,7 @@ from ritesmith.schemas.execution import CreateExecutionRequest, ExecutionStatus
 
 def _make_artifact_pair(
     artifact_id="art-test",
-    artifact_type="lua_script",
+    artifact_type="luau_script",
     risk_level="low",
     content="function run(i, c) return {ok=true} end",
 ):
@@ -58,7 +58,7 @@ async def test_lua_success(db_session):
     svc = _make_service(db_session, registry_pair=(artifact, version))
 
     success_result = RuntimeResult(output={"result": 42}, error=None, duration_ms=12)
-    svc.lua_runtime.execute = AsyncMock(return_value=success_result)
+    svc.luau_runtime.execute = AsyncMock(return_value=success_result)
 
     req = CreateExecutionRequest(artifact_id="art-test", input={"x": 1})
     result = await svc.create_execution(req)
@@ -72,7 +72,7 @@ async def test_policy_deny(db_session):
     """High-risk artifact with deny policy → status rejected, runtime never called."""
     artifact, version = _make_artifact_pair(risk_level="critical")
     svc = _make_service(db_session, registry_pair=(artifact, version))
-    svc.lua_runtime.execute = AsyncMock()
+    svc.luau_runtime.execute = AsyncMock()
 
     req = CreateExecutionRequest(artifact_id="art-test")
 
@@ -85,7 +85,7 @@ async def test_policy_deny(db_session):
         result = await svc.create_execution(req)
 
     assert result.status == ExecutionStatus.rejected
-    svc.lua_runtime.execute.assert_not_called()
+    svc.luau_runtime.execute.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -93,7 +93,7 @@ async def test_require_approval_without_token(db_session):
     """require_approval decision without token → status waiting, runtime not called."""
     artifact, version = _make_artifact_pair(risk_level="high")
     svc = _make_service(db_session, registry_pair=(artifact, version))
-    svc.lua_runtime.execute = AsyncMock()
+    svc.luau_runtime.execute = AsyncMock()
 
     req = CreateExecutionRequest(artifact_id="art-test", approval_token=None)
 
@@ -106,7 +106,7 @@ async def test_require_approval_without_token(db_session):
         result = await svc.create_execution(req)
 
     assert result.status == ExecutionStatus.waiting
-    svc.lua_runtime.execute.assert_not_called()
+    svc.luau_runtime.execute.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_runtime_timeout(db_session):
     timeout_result = RuntimeResult(
         output={}, error="execution timed out", timed_out=True, duration_ms=5000
     )
-    svc.lua_runtime.execute = AsyncMock(return_value=timeout_result)
+    svc.luau_runtime.execute = AsyncMock(return_value=timeout_result)
 
     req = CreateExecutionRequest(artifact_id="art-test")
     result = await svc.create_execution(req)
@@ -135,18 +135,18 @@ async def test_idempotency_key_returns_existing(db_session):
     svc = _make_service(db_session, registry_pair=(artifact, version))
 
     success_result = RuntimeResult(output={"idempotent": True}, duration_ms=5)
-    svc.lua_runtime.execute = AsyncMock(return_value=success_result)
+    svc.luau_runtime.execute = AsyncMock(return_value=success_result)
 
     req = CreateExecutionRequest(artifact_id="art-test", idempotency_key="idem-key-001")
     first = await svc.create_execution(req)
     assert first.status == ExecutionStatus.succeeded
 
     # Second call: registry lookup won't be reached; original record returned
-    svc.lua_runtime.execute.reset_mock()
+    svc.luau_runtime.execute.reset_mock()
     second = await svc.create_execution(req)
 
     assert second.execution_id == first.execution_id
-    svc.lua_runtime.execute.assert_not_called()
+    svc.luau_runtime.execute.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -165,7 +165,7 @@ async def test_unhandled_runtime_exception_marks_failed(db_session):
     artifact, version = _make_artifact_pair()
     svc = _make_service(db_session, registry_pair=(artifact, version))
 
-    svc.lua_runtime.execute = AsyncMock(side_effect=RuntimeError("sandbox exploded"))
+    svc.luau_runtime.execute = AsyncMock(side_effect=RuntimeError("sandbox exploded"))
 
     req = CreateExecutionRequest(artifact_id="art-test")
     result = await svc.create_execution(req)
