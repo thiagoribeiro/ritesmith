@@ -435,6 +435,28 @@ a multi-tenant authorization system.
 Do not expose the bridge through publicly accessible MCP endpoints or allowlist
 tools returning sensitive data for less-trusted callers.
 
+#### REST credential, plan approval and unconfirmed submissions
+
+- `RITESMITH_API_TOKEN`, when set, is required on every REST route except
+  `/health`, `/metrics`, `/trama/*` (Trama token) and `/mcp` (MCP token). This
+  includes `POST /plans`, so `mode=execute` cannot bypass it. Workflow completion
+  callbacks (`rs_complete`, `onFailureCallback`) are bound with the Trama token at
+  execution time and are accepted on `POST /plans/{id}/complete`. Every REST client
+  (the R2D2 agent, the stdio MCP server) must send `Authorization: Bearer <token>`.
+- A plan whose artifacts use privileged MCP tools is built as `proposed`: plan
+  policy uses the same effective risk as execution. `POST /plans/{id}/approve` on an
+  execute-mode plan submits it immediately, with approval tokens for the artifact
+  versions pinned when the plan was built; helper scripts that the approved
+  workflow calls through `/trama/execute` are approved the same way. If execution
+  policy still asks for approval, the plan returns to `proposed` instead of failing.
+- A delegation Trama never confirmed (`submission_unknown`) keeps its grants for
+  `RITESMITH_SUBMISSION_UNKNOWN_TTL_SECONDS` (default 900). After that a background
+  task closes the execution and fails an open plan with a callback.
+- Artifacts and approval responses include `privileged_capabilities`, the
+  privileged tools a run would be granted, so clients can show them when asking.
+- Without Trama, workflow executions fail; `RITESMITH_WORKFLOW_STUB=true` restores
+  the old synthetic `trama_*` receipt for local development only.
+
 
 ---
 

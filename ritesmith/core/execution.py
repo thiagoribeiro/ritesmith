@@ -144,14 +144,12 @@ class ExecutionService:
             artifact_orm.artifact_type, "lua"
         )
         version_meta = version_orm.metadata_ if isinstance(version_orm.metadata_, dict) else {}
-        from ritesmith.runtime.external_mcp_policy import risk_floor, script_grants, workflow_grants
+        from ritesmith.runtime.external_mcp_policy import artifact_grants, risk_floor
 
-        grants = (
-            workflow_grants(version_orm.content)
-            if artifact_orm.artifact_type == "trama_workflow"
-            else script_grants(
-                version_orm.content, version_meta.get("runtime_profile", "transform_only")
-            )
+        grants = artifact_grants(
+            artifact_orm.artifact_type,
+            version_orm.content,
+            version_meta.get("runtime_profile", "transform_only"),
         )
         policy_req = PolicyEvaluationRequest(
             operation="execute",
@@ -601,7 +599,12 @@ class ExecutionService:
             definition = content
         if isinstance(definition, dict):
             if exec_orm.plan_id:
-                definition = _bind_to_plan(definition, exec_orm.plan_id, self.settings.public_url)
+                definition = _bind_to_plan(
+                    definition,
+                    exec_orm.plan_id,
+                    self.settings.public_url,
+                    self.settings.trama_token,
+                )
             from ritesmith.runtime.external_mcp_policy import bind_workflow_grants, workflow_grants
 
             if workflow_grants(definition):
@@ -637,8 +640,26 @@ class ExecutionService:
                         "engine": self.settings.workflow_engine_url,
                     },
                 )
+        elif self.settings.workflow_stub:
+            # Development only: a synthetic local receipt. The trama_ prefix marks it
+            # as never delegated, so clients must not report the workflow as active.
+            delegated_id = generate_id("trama")
+            exec_orm.delegated_execution_id = delegated_id
+            exec_orm.status = ExecutionStatus.waiting
+            exec_orm.finished_at = None
+            log.warning("workflow stub used: execution=%s was not delegated", exec_orm.execution_id)
+            if self.audit:
+                await self.audit.log_event(
+                    "execution.delegated",
+                    "execution",
+                    exec_orm.execution_id,
+                    payload={"delegated_id": delegated_id, "stub": True},
+                )
         else:
-            raise RuntimeError("Workflow delegation is disabled or missing an engine URL")
+            raise RuntimeError(
+                "Workflow delegation is disabled or missing an engine URL "
+                "(set RITESMITH_WORKFLOW_STUB=true for a local stub)"
+            )
 
     async def _find_by_idempotency_key(self, key: str) -> ExecutionORM | None:
         result = await self.db.execute(
@@ -683,18 +704,34 @@ class ExecutionService:
         )
 
 
-def _bind_to_plan(definition: dict, plan_id: str, public_url: str | None) -> dict:
+def _bind_to_plan(
+    definition: dict,
+    plan_id: str,
+    public_url: str | None,
+    trama_token: str | None = None,
+) -> dict:
     """Tie a plan's workflow to its plan at run time (covers already-stored artifacts).
 
     - every /trama/execute call carries ``X-RS-Plan`` so a cancelled plan's
       workflow is refused on its next step;
     - ``onFailureCallback`` completes the plan as failed when Trama gives up —
-      otherwise only the success path (rs_complete) ever reaches the plan.
+      otherwise only the success path (rs_complete) ever reaches the plan;
+    - completion callbacks carry the Trama token, because /plans requires the
+      service credential when RITESMITH_API_TOKEN is set.
     """
+    completion = f"/plans/{plan_id}/complete"
+
+    def authorize(request: dict) -> None:
+        if trama_token and completion in str(request.get("url", "")):
+            request.setdefault("headers", {})["Authorization"] = f"Bearer {trama_token}"
+
     for node in definition.get("nodes") or []:
         request = ((node.get("action") or {}).get("request")) if isinstance(node, dict) else None
-        if isinstance(request, dict) and "/trama/execute" in str(request.get("url", "")):
+        if not isinstance(request, dict):
+            continue
+        if "/trama/execute" in str(request.get("url", "")):
             request.setdefault("headers", {})["X-RS-Plan"] = plan_id
+        authorize(request)
     if public_url and "onFailureCallback" not in definition and definition.get("nodes"):
         definition["onFailureCallback"] = {
             "url": f"{public_url}/plans/{plan_id}/complete",
@@ -702,4 +739,6 @@ def _bind_to_plan(definition: dict, plan_id: str, public_url: str | None) -> dic
             "headers": {"Content-Type": "application/json"},
             "body": {"status": "failed", "summary": "Workflow falhou no Trama ({{sagaId}})"},
         }
+    if isinstance(definition.get("onFailureCallback"), dict):
+        authorize(definition["onFailureCallback"])
     return definition

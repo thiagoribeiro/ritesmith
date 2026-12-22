@@ -39,6 +39,7 @@ from ritesmith.registry.models import ArtifactVersion as ArtifactVersionORM
 from ritesmith.registry.models import Execution as ExecutionORM
 from ritesmith.registry.models import Plan as PlanORM
 from ritesmith.registry.service import RegistryService
+from ritesmith.runtime.external_mcp_policy import effective_risk
 from ritesmith.runtime.luau import effective_script_language, script_artifact_type
 from ritesmith.schemas.artifact import Artifact, ArtifactStatus, ValidationResult
 from ritesmith.schemas.execution import CreateExecutionRequest, ExecutionStatus
@@ -88,6 +89,16 @@ def _is_safe_callback_url(url: str, allowed_hosts: Iterable[str] = ()) -> bool:
     if allowed_hosts and urlparse(url).hostname in set(allowed_hosts):
         return True
     return not any(url.startswith(p) for p in _PRIVATE_URL_PREFIXES)
+
+
+def _pinned_versions(row: PlanORM) -> dict[str, int]:
+    """Artifact versions recorded when the plan was built (absent on older plans)."""
+    pinned: dict[str, int] = {}
+    for step in row.steps or []:
+        version = (step.get("details") or {}).get("version")
+        if step.get("artifact_id") and type(version) is int:
+            pinned[step["artifact_id"]] = version
+    return pinned
 
 
 def _parse_allowed_hosts(raw: str) -> tuple[str, ...]:
@@ -147,6 +158,8 @@ _ALLOWED_TRANSITIONS: dict[PlanStatus, set[PlanStatus]] = {
         PlanStatus.cancelled,
     },
     PlanStatus.approved: {
+        # Execution-time policy may still ask for a human decision (see submit).
+        PlanStatus.proposed,
         PlanStatus.persisted,
         PlanStatus.executing,
         PlanStatus.completed,
@@ -337,10 +350,18 @@ class PlanBuilder:
 
             # 4. Policy evaluation per artifact
             if artifact:
+                # Same inputs as ExecutionService, so an approved plan is not refused later.
+                meta = artifact.metadata or {}
+                artifact.risk_level = effective_risk(
+                    artifact_type, artifact.content, artifact.risk_level, artifact.runtime_profile
+                )
                 policy_req = PolicyEvaluationRequest(
                     operation="execute",
                     artifact_type=artifact_type,
-                    risk_level=artifact.risk_level or "low",
+                    risk_level=artifact.risk_level,
+                    runtime_profile=meta.get("runtime_profile"),
+                    manual=meta.get("source") == "manual",
+                    certification=meta.get("certification"),
                 )
                 decision = self.policy.evaluate(policy_req)
                 plan_decision = PolicyDecision(
@@ -479,6 +500,12 @@ class PlanBuilder:
             artifacts = persisted
         else:
             artifact_ids = [a.artifact_id for a in artifacts if a.artifact_id]
+
+        # Pin the reviewed versions: approval later runs exactly these, not a newer one.
+        versions = {a.artifact_id: a.version for a in artifacts if a.artifact_id}
+        for step in steps:
+            if step.artifact_id in versions:
+                step.details = {**(step.details or {}), "version": versions[step.artifact_id]}
 
         now = datetime.now(UTC)
         plan_orm = PlanORM(
@@ -752,11 +779,19 @@ class PlanBuilder:
     # Lifecycle transitions
     # ------------------------------------------------------------------
 
-    async def submit(self, plan: Plan) -> None:
-        """Wait for Trama admission, never for the scheduled work to finish."""
+    async def submit(self, plan: Plan, *, approved: bool = False) -> None:
+        """Wait for Trama admission, never for the scheduled work to finish.
+
+        ``approved`` means a human approved this plan (POST /plans/{id}/approve).
+        The approval then covers the exact artifact versions pinned at build time,
+        so the root executions receive server-issued approval tokens.
+        """
+        from ritesmith.core.approval import issue_approval_token
+
         row = await self._get_orm(plan.plan_id)
         if row.mode != GenerationMode.execute or row.status != PlanStatus.approved:
             raise InvalidTransitionError("Plan is not ready for execution")
+        pinned = _pinned_versions(row)
 
         # Mixed plans publish scripts as dependencies. Only Trama invokes them.
         workflows = [a for a in plan.artifacts if a.artifact_type == "trama_workflow"]
@@ -768,13 +803,22 @@ class PlanBuilder:
             continuation = (row.context or {}).get("continuation")
             payload = {**continuation, "continuation": continuation} if continuation else None
             for artifact in roots:
+                version = pinned.get(artifact.artifact_id, artifact.version)
+                token = (
+                    issue_approval_token(self.settings, artifact.artifact_id, version)
+                    if approved
+                    else None
+                )
+                # A distinct key: the unapproved attempt may already hold the plain one.
+                suffix = ":approved" if approved else ""
                 result = await service.create_execution(
                     CreateExecutionRequest(
                         artifact_id=artifact.artifact_id,
-                        version=artifact.version,
+                        version=version,
                         plan_id=plan.plan_id,
-                        idempotency_key=f"plan:{plan.plan_id}:{artifact.artifact_id}",
+                        idempotency_key=f"plan:{plan.plan_id}:{artifact.artifact_id}{suffix}",
                         input=payload,
+                        approval_token=token,
                     )
                 )
                 # No row lock across the network call. Completion or cancellation can win.
@@ -791,6 +835,11 @@ class PlanBuilder:
                     # Leave approval intact for a late callback. Do not submit twice.
                     await self.db.commit()
                     break
+                if error.get("requires_approval") and not approved:
+                    # Execution policy wants a human decision the build did not foresee
+                    # (e.g. certification). Ask for it instead of failing the plan.
+                    await self._propose(row, error.get("reason"))
+                    break
                 if result.status != ExecutionStatus.succeeded:
                     reason = error.get("reason") or error.get("message") or result.status
                     await self._finish(row, PlanStatus.failed, str(reason)[:500])
@@ -805,7 +854,25 @@ class PlanBuilder:
         plan.status = PlanStatus(row.status)
         plan.summary = row.summary
         plan.updated_at = row.updated_at
+        plan.policy_decision = (
+            PolicyDecision(**row.policy_decision) if row.policy_decision else plan.policy_decision
+        )
         plan.executions = await self._executions(plan.plan_id)
+
+    async def _propose(self, row: PlanORM, reason: str | None) -> None:
+        self._assert_transition(row, PlanStatus.proposed)
+        row.status = PlanStatus.proposed
+        row.updated_at = datetime.now(UTC)
+        row.policy_decision = PolicyDecision(
+            decision=PolicyDecisionValue.require_approval,
+            reason=reason or "Execution requires approval",
+        ).model_dump()
+        await self.db.flush()
+        if self.audit:
+            await self.audit.log_event(
+                "plan.approval_required", "plan", row.plan_id, payload={"reason": reason}
+            )
+        await self.db.commit()
 
     async def get_plan(self, plan_id: str) -> Plan:
         result = await self.db.execute(select(PlanORM).where(PlanORM.plan_id == plan_id))
@@ -827,7 +894,11 @@ class PlanBuilder:
                 "plan.approved", "plan", plan_id, payload={"comment": req.comment}
             )
         await self.db.commit()
-        return await self._orm_to_schema(plan_orm)
+        plan = await self._orm_to_schema(plan_orm)
+        if plan_orm.mode == GenerationMode.execute:
+            # Approval of an execute-mode plan is the go-ahead: submit it now.
+            await self.submit(plan, approved=True)
+        return plan
 
     async def reject_plan(self, plan_id: str, req: RejectPlanRequest) -> Plan:
         plan_orm = await self._get_orm(plan_id)

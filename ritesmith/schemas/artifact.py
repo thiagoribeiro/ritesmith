@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, PrivateAttr
+from pydantic import BaseModel, ConfigDict, PrivateAttr, computed_field
 
 
 class ArtifactType(StrEnum):
@@ -89,6 +89,19 @@ class Artifact(BaseModel):
     @property
     def runtime_profile(self) -> str:
         return (self.metadata or {}).get("runtime_profile", "transform_only")
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def privileged_capabilities(self) -> list[str]:
+        """Privileged external tools this artifact would be granted when executed.
+
+        Clients show these when asking a person to approve the artifact.
+        """
+        from ritesmith.runtime.external_mcp_policy import artifact_grants
+
+        if not self.content:
+            return []
+        return sorted(artifact_grants(self.artifact_type.value, self.content, self.runtime_profile))
 
 
 class CreateArtifactRequest(BaseModel):

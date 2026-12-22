@@ -233,6 +233,11 @@ class Settings(BaseSettings):
     # Workflow delegation
     workflow_delegation_enabled: bool = False
     workflow_engine_url: str | None = None
+    # Development only: accept workflows without Trama, with a synthetic trama_* id.
+    workflow_stub: bool = False  # RITESMITH_WORKFLOW_STUB
+    # Delegations whose acceptance Trama never confirmed are closed after this window;
+    # their execution grants stop working from then on.
+    submission_unknown_ttl_seconds: int = 900  # RITESMITH_SUBMISSION_UNKNOWN_TTL_SECONDS
 
     # Observability
     otel_enabled: bool = False
@@ -271,7 +276,8 @@ class Settings(BaseSettings):
     # Comma-separated hosts a plan callback_url may target even though they are
     # private (e.g. the LAN address of the agent that created the plan).
     callback_allowed_hosts: str = ""  # RITESMITH_CALLBACK_ALLOWED_HOSTS
-    # Bearer token for /artifacts and /executions. Other routes need network protection.
+    # Bearer token for every REST route except /health, /metrics, /trama and /mcp.
+    # Unset = REST API open (development only; a warning is logged at startup).
     api_token: str | None = Field(default=None, repr=False)  # RITESMITH_API_TOKEN
     # Secret for server-issued approval tokens (falls back to api_token, then trama_token).
     approval_secret: str | None = None  # RITESMITH_APPROVAL_SECRET

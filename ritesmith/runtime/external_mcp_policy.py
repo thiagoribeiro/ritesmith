@@ -67,6 +67,22 @@ def script_grants(content, profile):
     }
 
 
+def artifact_grants(artifact_type, content, profile=None):
+    """Privileged external capabilities an artifact would receive when executed."""
+    if artifact_type == "trama_workflow":
+        return workflow_grants(content)
+    return script_grants(content, profile or "transform_only")
+
+
+def effective_risk(artifact_type, content, declared="low", profile=None):
+    """Risk used by policy, raised to the floor of the privileged tools it references.
+
+    Plan building and execution must agree: a plan approved on a lower declared risk
+    would otherwise be refused at execution time.
+    """
+    return risk_floor(artifact_grants(artifact_type, content, profile), declared or "low")
+
+
 def external_requests(value):
     """Find concrete Trama capability requests, including compensation steps."""
     if isinstance(value, dict):
@@ -99,7 +115,7 @@ def _grant_key(execution_id, plan_id, name):
 
 
 def bind_workflow_grants(definition, settings, execution_id, plan_id):
-    from ritesmith.core.approval import issue_approval_token
+    from ritesmith.core.approval import issue_grant_token
 
     endpoint = (settings.public_url or "http://ritesmith:8081").rstrip("/") + "/trama/execute"
     for request, name in external_requests(definition):
@@ -107,8 +123,8 @@ def bind_workflow_grants(definition, settings, execution_id, plan_id):
             raise PermissionError("Refusing to send an external MCP grant to another endpoint")
         headers = request.setdefault("headers", {})
         headers["X-RS-MCP-Execution"] = execution_id
-        headers["X-RS-MCP-Grant"] = issue_approval_token(
-            settings, _grant_key(execution_id, plan_id, name), 1
+        headers["X-RS-MCP-Grant"] = issue_grant_token(
+            settings, _grant_key(execution_id, plan_id, name)
         )
         if plan_id:
             headers["X-RS-Plan"] = plan_id
@@ -116,10 +132,10 @@ def bind_workflow_grants(definition, settings, execution_id, plan_id):
 
 
 def check_workflow_grant(settings, execution_id, plan_id, name, token):
-    from ritesmith.core.approval import verify_approval_token
+    from ritesmith.core.approval import verify_grant_token
 
     return bool(
         execution_id
         and token
-        and verify_approval_token(settings, _grant_key(execution_id, plan_id, name), 1, token)
+        and verify_grant_token(settings, _grant_key(execution_id, plan_id, name), token)
     )
