@@ -1,8 +1,12 @@
 """Runtime-only grants for explicitly classified external MCP capabilities.
 
+One way per need: a privileged (write or sensitive) external tool runs either as an
+authenticated direct MCP call, or as a step of an approved Trama workflow. Scripts
+never receive grants; validation rejects scripts that reference privileged tools.
+
 A declaration, tool discovery result, script input or workflow body is not a grant.
-Only approved execution, authenticated direct calls and signed Trama callbacks
-may set the context. Contexts default empty in planners and validation workers.
+Only authenticated direct calls and signed Trama callbacks may set the context.
+Contexts default empty in planners, scripts and validation workers.
 """
 
 from __future__ import annotations
@@ -47,24 +51,44 @@ def privileged(name):
 
 
 def risk_floor(names, declared="low"):
-    risks = [declared if declared in _RISK else "low"]
+    """Declared risk raised to that of the privileged tools used.
+
+    RITESMITH_EXTERNAL_MCP_WRITES_REQUIRE_APPROVAL=false keeps the declared risk, so
+    workflows using privileged tools run without a human approval. Critical tools
+    stay denied at the call boundary either way.
+    """
+    from ritesmith.config import get_settings
+
+    declared = declared if declared in _RISK else "low"
+    if not get_settings().external_mcp_writes_require_approval:
+        return declared
+    risks = [declared]
     risks.extend(policy.risk for name in names if (policy := policy_for(name)) is not None)
     return max(risks, key=_RISK.index)
 
 
-def script_grants(content, profile):
-    from ritesmith.runtime.host_functions import PROFILES
+def privileged_references(content):
+    """Fully qualified privileged tool names a script mentions. Scripts may use none."""
+    return {name for name in _REFERENCE.findall(content or "") if privileged(name)}
 
-    allowed = PROFILES.get(profile, {"transform_only"})
-    # Privileged references must be fully qualified. A computed/indirect name
-    # that evades this scan receives NO grant and is denied at the call boundary.
-    return {
-        name
-        for name in _REFERENCE.findall(content or "")
-        if (policy := policy_for(name)) is not None
-        and policy.profile in allowed
-        and policy.privileged
-    }
+
+def artifact_grants(artifact_type, content, profile=None):
+    """Privileged external capabilities an artifact would receive when executed.
+
+    Only workflows receive grants; a script calling a privileged tool is denied.
+    """
+    if artifact_type == "trama_workflow":
+        return workflow_grants(content)
+    return set()
+
+
+def effective_risk(artifact_type, content, declared="low", profile=None):
+    """Risk used by policy, raised to the floor of the privileged tools it references.
+
+    Plan building and execution must agree: a plan approved on a lower declared risk
+    would otherwise be refused at execution time.
+    """
+    return risk_floor(artifact_grants(artifact_type, content, profile), declared or "low")
 
 
 def external_requests(value):
@@ -99,7 +123,7 @@ def _grant_key(execution_id, plan_id, name):
 
 
 def bind_workflow_grants(definition, settings, execution_id, plan_id):
-    from ritesmith.core.approval import issue_approval_token
+    from ritesmith.core.approval import issue_grant_token
 
     endpoint = (settings.public_url or "http://ritesmith:8081").rstrip("/") + "/trama/execute"
     for request, name in external_requests(definition):
@@ -107,8 +131,8 @@ def bind_workflow_grants(definition, settings, execution_id, plan_id):
             raise PermissionError("Refusing to send an external MCP grant to another endpoint")
         headers = request.setdefault("headers", {})
         headers["X-RS-MCP-Execution"] = execution_id
-        headers["X-RS-MCP-Grant"] = issue_approval_token(
-            settings, _grant_key(execution_id, plan_id, name), 1
+        headers["X-RS-MCP-Grant"] = issue_grant_token(
+            settings, _grant_key(execution_id, plan_id, name)
         )
         if plan_id:
             headers["X-RS-Plan"] = plan_id
@@ -116,10 +140,10 @@ def bind_workflow_grants(definition, settings, execution_id, plan_id):
 
 
 def check_workflow_grant(settings, execution_id, plan_id, name, token):
-    from ritesmith.core.approval import verify_approval_token
+    from ritesmith.core.approval import verify_grant_token
 
     return bool(
         execution_id
         and token
-        and verify_approval_token(settings, _grant_key(execution_id, plan_id, name), 1, token)
+        and verify_grant_token(settings, _grant_key(execution_id, plan_id, name), token)
     )

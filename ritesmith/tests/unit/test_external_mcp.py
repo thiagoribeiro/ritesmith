@@ -272,7 +272,7 @@ def test_result_is_not_duplicated_and_size_limit_is_enforced(monkeypatch):
 
 
 def test_policy_profile_and_runtime_references_are_fail_closed(monkeypatch):
-    from ritesmith.runtime.external_mcp_policy import script_grants
+    from ritesmith.runtime.external_mcp_policy import artifact_grants, privileged_references
     from ritesmith.runtime.providers import PROVIDERS
 
     provider = ExternalMCPProvider(
@@ -287,6 +287,6 @@ def test_policy_profile_and_runtime_references_are_fail_closed(monkeypatch):
     provider.discover()
     monkeypatch.setattr("ritesmith.runtime.providers.PROVIDERS", [*PROVIDERS, provider])
     source = "return tools.mcp_example.write({})"
-    assert script_grants(source, "side_effects") == {"mcp_example.write"}
-    assert script_grants(source, "readonly_network") == set()
-    assert script_grants('return tools.mcp_example["write"]({})', "side_effects") == set()
+    assert privileged_references(source) == {"mcp_example.write"}
+    # Scripts never receive grants; only workflows do.
+    assert artifact_grants("luau_script", source, "side_effects") == set()

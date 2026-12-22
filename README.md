@@ -385,22 +385,23 @@ credential in tool arguments. The legacy stdio surface exposes only public reads
 from the imported bridge.
 
 Generation can discover all permitted contracts, but live probes cannot call
-privileged tools. In Luau, use fully qualified `tools.mcp_calendar.create_event(...)`
-references. Validation uses fixtures; approved artifact execution grants only the
-concrete referenced capabilities in its runtime profile, and rejects ungranted
-calls (including computed capability names). Risk is recomputed before execution,
-so a declaration of low risk cannot bypass approval. Privileged legacy Lua calls
-are denied. Approved Trama executions receive capability- and execution-bound
-signed grants on the matching RiteSmith callbacks. The shared Trama credential
-alone cannot invoke privileged imported tools; canceled plans are refused.
+privileged tools. There is one way to run each privileged (write or sensitive)
+tool: an authenticated direct MCP call, or a step of an approved Trama workflow.
+Scripts never receive grants, and validation rejects a script that references a
+privileged tool. Workflow risk is recomputed before execution, so a declaration of
+low risk cannot bypass approval. Approved Trama executions receive capability- and
+execution-bound signed grants on the matching RiteSmith callbacks. The shared Trama
+credential alone cannot invoke privileged imported tools; canceled plans are refused.
 The grants authorize the approved workflow procedure, not each dynamic input.
 No exactly-once external write guarantee is implied.
 
-the agent client keeps the ordinary `run_script` read-only. For immediate complex effects
-the text agent can prepare a script without executing it, then use the existing
-version approval path after explicit confirmation. Imported direct privileged
-tools also require text-channel confirmation; they are not automatically added to
-voice. Voice still has the previously authorized public read-only path.
+`RITESMITH_EXTERNAL_MCP_WRITES_REQUIRE_APPROVAL=false` keeps each workflow's declared
+risk, so workflows using privileged tools run without human approval (critical tools
+stay denied). Use it only where every caller is trusted.
+
+The agent client keeps `run_script` read-only. Immediate privileged effects are
+direct calls, confirmed by the client in text channels; they are not automatically
+added to voice. Voice still has the previously authorized public read-only path.
 
 Use the upstream tool names as keys; values are stable Luau-safe aliases. For a
 Streamable HTTP endpoint use `"transport":"streamable_http"`. Optional `headers`
@@ -434,6 +435,28 @@ tool grants, profiles and text confirmation do not constitute per-user identity 
 a multi-tenant authorization system.
 Do not expose the bridge through publicly accessible MCP endpoints or allowlist
 tools returning sensitive data for less-trusted callers.
+
+#### REST credential, plan approval and unconfirmed submissions
+
+- `RITESMITH_API_TOKEN`, when set, is required on every REST route except
+  `/health`, `/metrics`, `/trama/*` (Trama token) and `/mcp` (MCP token). This
+  includes `POST /plans`, so `mode=execute` cannot bypass it. Workflow completion
+  callbacks (`rs_complete`, `onFailureCallback`) are bound with the Trama token at
+  execution time and are accepted on `POST /plans/{id}/complete`. Every REST client
+  (the agent client, the stdio MCP server) must send `Authorization: Bearer <token>`.
+- A plan whose artifacts use privileged MCP tools is built as `proposed`: plan
+  policy uses the same effective risk as execution. `POST /plans/{id}/approve` on an
+  execute-mode plan submits it immediately, with approval tokens for the artifact
+  versions pinned when the plan was built; helper scripts that the approved
+  workflow calls through `/trama/execute` are approved the same way. If execution
+  policy still asks for approval, the plan returns to `proposed` instead of failing.
+- A delegation Trama never confirmed (`submission_unknown`) keeps its grants for
+  `RITESMITH_SUBMISSION_UNKNOWN_TTL_SECONDS` (default 900). After that a background
+  task closes the execution and fails an open plan with a callback.
+- Artifacts and approval responses include `privileged_capabilities`, the
+  privileged tools a run would be granted, so clients can show them when asking.
+- Without Trama, workflow executions fail; `RITESMITH_WORKFLOW_STUB=true` restores
+  the old synthetic `trama_*` receipt for local development only.
 
 
 ---

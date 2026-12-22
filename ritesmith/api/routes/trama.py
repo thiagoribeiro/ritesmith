@@ -47,14 +47,17 @@ async def trama_execute(
     # Kill switch: workflows started for a plan carry X-RS-Plan on every call
     # (injected at execution time). Once the plan is cancelled, refuse — the
     # task fails and the workflow stops instead of running out its iterations.
+    plan_row = None
+    status = None
     if x_rs_plan:
         from sqlalchemy import select
 
         from ritesmith.registry.models import Plan as PlanORM
 
-        status = (
-            await service.db.execute(select(PlanORM.status).where(PlanORM.plan_id == x_rs_plan))
+        plan_row = (
+            await service.db.execute(select(PlanORM).where(PlanORM.plan_id == x_rs_plan))
         ).scalar_one_or_none()
+        status = plan_row.status if plan_row else None
         if status == "cancelled":
             raise HTTPException(status_code=409, detail=f"Plan {x_rs_plan} was cancelled")
 
@@ -96,20 +99,21 @@ async def trama_execute(
         if needs_grant:
             from sqlalchemy import select
 
+            from ritesmith.core.submissions import submission_expired
             from ritesmith.registry.models import Execution as ExecutionORM
 
             execution = (
                 await service.db.execute(
-                    select(ExecutionORM.status, ExecutionORM.plan_id, ExecutionORM.dry_run).where(
-                        ExecutionORM.execution_id == x_rs_mcp_execution
-                    )
+                    select(ExecutionORM).where(ExecutionORM.execution_id == x_rs_mcp_execution)
                 )
-            ).one_or_none()
+            ).scalar_one_or_none()
             if (
                 execution is None
                 or execution.status not in ("running", "waiting")
                 or execution.plan_id != (x_rs_plan or None)
                 or execution.dry_run
+                # An unconfirmed submission keeps its grants only for a bounded window.
+                or submission_expired(execution, settings)
             ):
                 raise HTTPException(status_code=403, detail="External MCP execution is not active")
         try:
@@ -131,12 +135,24 @@ async def trama_execute(
         return TramaExecuteResponse(output={"result": result})
 
     if req.artifact_id:
+        version, approval_token = _plan_approval(settings, plan_row, req.artifact_id)
         exec_ = await service.create_execution(
             CreateExecutionRequest(
                 artifact_id=req.artifact_id,
+                version=version,
                 input=req.input,
+                approval_token=approval_token,
             )
         )
+        if exec_.status == "waiting" and exec_.delegated_execution_id:
+            # A child workflow was admitted by Trama: that is this step's success.
+            return TramaExecuteResponse(
+                output={
+                    "execution_id": exec_.execution_id,
+                    "status": exec_.status,
+                    "delegated_execution_id": exec_.delegated_execution_id,
+                }
+            )
         if exec_.status != "succeeded":
             # An empty 200 lets Trama advance despite rejection or missing approval.
             # An effect may already have been sent, so use a non-retryable response.
@@ -151,3 +167,25 @@ async def trama_execute(
         return TramaExecuteResponse(output=exec_.output or {})
 
     raise HTTPException(status_code=422, detail="Either capability_name or artifact_id is required")
+
+
+def _plan_approval(settings: Settings, plan_row, artifact_id: str) -> tuple[int | None, str | None]:
+    """A human-approved plan also approves the helper artifacts its workflow calls.
+
+    Only artifacts that belong to the plan, at the version pinned when it was built,
+    and only while the plan is live. Anything else runs under ordinary policy.
+    """
+    from ritesmith.core.approval import issue_approval_token
+    from ritesmith.core.planning import _pinned_versions
+
+    if (
+        plan_row is None
+        or plan_row.approved_at is None
+        or plan_row.status not in ("approved", "executing")
+        or artifact_id not in (plan_row.artifact_ids or [])
+    ):
+        return None, None
+    version = _pinned_versions(plan_row).get(artifact_id)
+    if version is None:
+        return None, None
+    return version, issue_approval_token(settings, artifact_id, version)

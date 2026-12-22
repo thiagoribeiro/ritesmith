@@ -10,16 +10,22 @@ _BASE = os.environ.get("RITESMITH_BASE_URL", "http://localhost:8081")
 _TIMEOUT = 60.0
 
 
+def _headers() -> dict[str, str]:
+    """REST credential for protected routes (RITESMITH_API_TOKEN), when configured."""
+    token = os.environ.get("RITESMITH_API_TOKEN")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 async def _post(path: str, body: dict) -> dict:
     async with httpx.AsyncClient(base_url=_BASE, timeout=_TIMEOUT) as c:
-        r = await c.post(path, json=body, headers={"X-Ritesmith-Interface": "mcp"})
+        r = await c.post(path, json=body, headers={"X-Ritesmith-Interface": "mcp", **_headers()})
         r.raise_for_status()
         return r.json()
 
 
 async def _get(path: str, params: dict | None = None) -> dict | list:
     async with httpx.AsyncClient(base_url=_BASE, timeout=_TIMEOUT) as c:
-        r = await c.get(path, params=params or {})
+        r = await c.get(path, params=params or {}, headers=_headers())
         r.raise_for_status()
         return r.json()
 

@@ -79,7 +79,7 @@ For ad hoc metrics analysis, discover the metric, labels, units and counter/gaug
 with the available capability contracts and bounded read-only probes. Prefer the imported
 MCP integration when configured (find_capabilities for its real names); otherwise use the
 native Grafana tools. Do not invent names or require the caller to write PromQL. Privileged external MCP tools are described by their contracts only; never probe writes or sensitive reads.
-Use fully-qualified tools.mcp_namespace.alias({...}) references for privileged script calls.
+Scripts never call privileged external MCP tools (writes or sensitive reads); those run only as workflow steps.
 Perform aggregation
 over the full population in PromQL before limiting results (e.g. topk separately from mean).
 Resolve relative time windows at execution, using the requested/local timezone, so a

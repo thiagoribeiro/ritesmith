@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -63,6 +64,11 @@ async def _lifespan(app: FastAPI):
     else:
         log.info("new scripts are generated in %s", effective_script_language(settings))
 
+    if not settings.api_token:
+        log.warning("RITESMITH_API_TOKEN is not set: the REST API accepts unauthenticated calls")
+    if settings.workflow_stub:
+        log.warning("RITESMITH_WORKFLOW_STUB=true: workflows are accepted without Trama")
+
     # Validate policy_default at startup to catch misconfiguration early
     try:
         PolicyDecisionValue(get_settings().policy_default)
@@ -108,9 +114,13 @@ async def _lifespan(app: FastAPI):
 
     # Registry/health/execution remain available without an LLM credential.
     app.state.llm_provider = OpenAIProvider(settings, lazy_client=not os.getenv("OPENAI_API_KEY"))
+    from ritesmith.core.submissions import run_forever as reap_unconfirmed_submissions
+
+    reaper = asyncio.create_task(reap_unconfirmed_submissions(settings), name="submission-reaper")
     try:
         yield
     finally:
+        reaper.cancel()
         await app.state.llm_provider.close()
         # Drain executors and DB pool even if the application exits with an error.
         log.info("shutdown: draining Lua sandbox executor")
@@ -277,18 +287,23 @@ def create_app() -> FastAPI:
     app.add_middleware(_RequestIdMiddleware)
 
     app.include_router(health.router)
-    app.include_router(artifacts.router, dependencies=[Depends(require_service_token)])
-    app.include_router(capabilities.router)
-    app.include_router(memory.router)
-    app.include_router(validation.router)
-    app.include_router(generations.router)
-    app.include_router(plans.router)
-    app.include_router(executions.router, dependencies=[Depends(require_service_token)])
-    app.include_router(policies.router)
-    app.include_router(providers.router)
-    app.include_router(search.router)
+    # /trama has its own token; /mcp is mounted below with its own credential.
     app.include_router(trama.router)
-    app.include_router(admin.router)
+    protected = [Depends(require_service_token)]
+    for router in (
+        artifacts.router,
+        capabilities.router,
+        memory.router,
+        validation.router,
+        generations.router,
+        plans.router,
+        executions.router,
+        policies.router,
+        providers.router,
+        search.router,
+        admin.router,
+    ):
+        app.include_router(router, dependencies=protected)
 
     # MCP sub-app mounted outside the middleware stack to avoid BaseHTTPMiddleware
     # conflicts with SSE streaming (which uses raw ASGI send).

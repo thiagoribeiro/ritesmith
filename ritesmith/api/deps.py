@@ -1,3 +1,4 @@
+import re
 import secrets
 
 from fastapi import Depends, HTTPException, Request
@@ -15,14 +16,29 @@ from ritesmith.llm.base import LLMProvider
 from ritesmith.llm.openai_provider import OpenAIProvider
 from ritesmith.storage.postgres import get_db
 
+_PLAN_COMPLETION = re.compile(r"^/plans/[^/]+/complete$")
+
+
+def _bearer_matches(supplied: str, secret: str | None) -> bool:
+    return bool(secret) and secrets.compare_digest(supplied.encode(), f"Bearer {secret}".encode())
+
 
 def require_service_token(request: Request, settings: Settings = Depends(get_settings)) -> None:
-    """Authenticate callers of the artifact and execution APIs when configured."""
-    secret = settings.api_token
-    if secret and not secrets.compare_digest(
-        request.headers.get("Authorization", "").encode(), f"Bearer {secret}".encode()
-    ):
-        raise HTTPException(401, "Invalid service token", headers={"WWW-Authenticate": "Bearer"})
+    """Authenticate REST callers when RITESMITH_API_TOKEN is configured.
+
+    Applied to every REST router except /health, /metrics, /trama (own token) and
+    /mcp (own token). A workflow's completion callback (rs_complete and
+    onFailureCallback) may instead present the Trama token, which RiteSmith binds
+    into the workflow at execution time.
+    """
+    if not settings.api_token:
+        return
+    supplied = request.headers.get("Authorization", "")
+    if _bearer_matches(supplied, settings.api_token):
+        return
+    if _PLAN_COMPLETION.match(request.url.path) and _bearer_matches(supplied, settings.trama_token):
+        return
+    raise HTTPException(401, "Invalid service token", headers={"WWW-Authenticate": "Bearer"})
 
 
 def get_audit(db: AsyncSession = Depends(get_db)) -> AuditLogger:
