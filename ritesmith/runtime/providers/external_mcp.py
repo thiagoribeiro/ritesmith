@@ -246,12 +246,19 @@ class ExternalMCPProvider(ToolProvider):
 
             policy = self._policies[alias]
             if policy.privileged:
+                settings = get_settings()
                 if (
                     not policy.direct
-                    or not get_settings().mcp_access_token
+                    or not settings.mcp_access_token
                     or not direct_authenticated.get()
                 ):
                     raise PermissionError("Privileged direct MCP call is not authorized")
+                if getattr(settings, "external_mcp_writes_require_approval", True):
+                    # One way to approve: run it as a plan (direct_call recipe), behind
+                    # the approval gate.
+                    raise PermissionError(
+                        "Privileged MCP tools need approval: run them as a direct_call plan"
+                    )
                 with grant_execution({f"{self.namespace}.{alias}"}):
                     return await asyncio.to_thread(self._invoke, alias, args)
             return await asyncio.to_thread(self._invoke, alias, args)
