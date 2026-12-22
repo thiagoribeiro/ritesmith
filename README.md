@@ -442,7 +442,7 @@ tools returning sensitive data for less-trusted callers.
   includes `POST /plans`, so `mode=execute` cannot bypass it. Workflow completion
   callbacks (`rs_complete`, `onFailureCallback`) are bound with the Trama token at
   execution time and are accepted on `POST /plans/{id}/complete`. Every REST client
-  (the R2D2 agent, the stdio MCP server) must send `Authorization: Bearer <token>`.
+  (the agent client, the stdio MCP server) must send `Authorization: Bearer <token>`.
 - A plan whose artifacts use privileged MCP tools is built as `proposed`: plan
   policy uses the same effective risk as execution. `POST /plans/{id}/approve` on an
   execute-mode plan submits it immediately, with approval tokens for the artifact
