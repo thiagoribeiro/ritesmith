@@ -103,6 +103,13 @@ class ExecutionService:
         if not pair:
             raise NotFoundError(f"Artifact '{req.artifact_id}' not found")
         artifact_orm, version_orm = pair
+        if artifact_orm.artifact_type == ArtifactType.lua_script:
+            # A ported legacy script runs as its Luau replacement, so workflows and
+            # clients that still hold the old id keep working.
+            ported = (version_orm.metadata_ or {}).get("ported_to")
+            if ported and (replacement := await self.registry.get_artifact_with_version(ported)):
+                artifact_orm, version_orm = replacement
+                req = req.model_copy(update={"artifact_id": ported, "version": None})
 
         # 3. Create execution record
         now = datetime.now(UTC)
