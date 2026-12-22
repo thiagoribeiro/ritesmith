@@ -2,19 +2,18 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Install build deps for lupa (Lua C extension) and asyncpg
+# Build deps for native wheels (asyncpg and friends) when no binary wheel exists
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        gcc g++ liblua5.4-dev \
+        gcc g++ \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml .
 RUN pip install --no-cache-dir -e .
 
-# LunarDyson (luau_script runtime) ships as a platform wheel with the native
+# LunarDyson (the script runtime) ships as a platform wheel with the native
 # liblunardyson.so inside, published on its GitHub release for x86_64 and aarch64.
 # A wheel dropped in deploy/wheels/ overrides the download (see deploy/wheels/README.md).
-# Production sets RITESMITH_REQUIRE_LUAU=true, so an image without it refuses to start
-# instead of falling back to the Lua (lupa) sandbox.
+# RiteSmith refuses to start without it.
 ARG LUNARDYSON_VERSION=0.1.3
 COPY deploy/wheels/ /tmp/wheels/
 RUN set -e; \

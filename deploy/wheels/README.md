@@ -15,6 +15,5 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel
 ./scripts/build_wheel.sh            # → dist/lunardyson-<version>-py3-none-linux_<arch>.whl
 ```
 
-Keep `RITESMITH_REQUIRE_LUAU=true` in production: an image without LunarDyson then
-refuses to start instead of silently falling back to the Lua (lupa) sandbox.
+LunarDyson is the only script runtime: an image without it refuses to start.
 `GET /health` reports the active script runtime (`"script_runtime": "lunardyson 0.1.2"`).
