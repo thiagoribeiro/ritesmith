@@ -77,6 +77,16 @@ async def approve_plan(
     return await builder.approve_plan(plan_id, req)
 
 
+@router.post("/{plan_id}/approval", response_model=Plan)
+async def confirm_approval(
+    plan_id: str,
+    builder: PlanBuilder = Depends(get_plan_builder),
+) -> Plan:
+    """The approval gate's confirm step (Trama token): RiteSmith re-reads the decision
+    from the approval service and records it."""
+    return await builder.confirm_approval(plan_id)
+
+
 @router.post("/{plan_id}/reject", response_model=Plan)
 async def reject_plan(
     plan_id: str,

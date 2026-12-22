@@ -116,6 +116,9 @@ async def trama_execute(
                 or submission_expired(execution, settings)
             ):
                 raise HTTPException(status_code=403, detail="External MCP execution is not active")
+            if _awaits_approval(plan_row):
+                # The gate's confirm step records the human decision before any privileged call.
+                raise HTTPException(status_code=403, detail="Plan approval required")
         try:
             with grant_execution({req.capability_name} if needs_grant else set()):
                 result = await asyncio.to_thread(invoke_capability, cap.callable, args)
@@ -189,3 +192,10 @@ def _plan_approval(settings: Settings, plan_row, artifact_id: str) -> tuple[int 
     if version is None:
         return None, None
     return version, issue_approval_token(settings, artifact_id, version)
+
+
+def _awaits_approval(plan_row) -> bool:
+    """A plan whose policy asked for a human decision that RiteSmith has not confirmed."""
+    if plan_row is None or plan_row.approved_at is not None:
+        return False
+    return (plan_row.policy_decision or {}).get("decision") == "require_approval"

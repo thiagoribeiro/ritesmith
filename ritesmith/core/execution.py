@@ -40,6 +40,7 @@ from ritesmith.observability.metrics import (
 )
 from ritesmith.registry.models import Execution as ExecutionORM
 from ritesmith.registry.models import GenerationJob
+from ritesmith.registry.models import Plan as PlanORM
 from ritesmith.registry.service import RegistryService
 from ritesmith.runtime.luau import (
     LuauScriptRuntime,
@@ -89,6 +90,10 @@ class ExecutionService:
         self.policy = PolicyEngine(settings)
         self.registry = RegistryService(db)
         self.luau_runtime = LuauScriptRuntime(settings)
+        # Set by PlanBuilder.submit: the approval card's text, and whether the plan
+        # asked for a human decision regardless of policy.
+        self.approval_title: str | None = None
+        self.force_approval = False
 
     async def create_execution(self, req: CreateExecutionRequest) -> Execution:
         # Existing executions predate the reservation table. Check them first.
@@ -190,7 +195,12 @@ class ExecutionService:
         approved = verify_approval_token(
             self.settings, req.artifact_id, version_orm.version, req.approval_token
         )
-        if decision.decision == PolicyDecisionValue.require_approval and not approved:
+        needs_human = (
+            decision.decision == PolicyDecisionValue.require_approval and not approved
+        ) or (self.force_approval and not approved)
+        # Inside a plan, approval is the standard gate in front of the workflow.
+        gate = needs_human and bool(req.plan_id) and bool(self.settings.approval_url)
+        if needs_human and not gate:
             exec_orm.status = ExecutionStatus.waiting
             exec_orm.error_json = {"reason": decision.reason, "requires_approval": True}
             await self.db.flush()
@@ -228,7 +238,9 @@ class ExecutionService:
             await self.db.commit()
 
         try:
-            if artifact_orm.artifact_type == "trama_workflow":
+            if gate and not exec_orm.dry_run:
+                await self._run_gated(exec_orm, artifact_orm, version_orm, req.input, grants)
+            elif artifact_orm.artifact_type == "trama_workflow":
                 if exec_orm.dry_run:
                     exec_orm.status = ExecutionStatus.succeeded
                     exec_orm.output_json = {
@@ -580,8 +592,41 @@ class ExecutionService:
                 "contract repair post-processing failed for artifact %s", artifact_id, exc_info=True
             )
 
+    async def _run_gated(self, exec_orm, artifact_orm, version_orm, input_data, grants) -> None:
+        """Delegate the plan's workflow (or a script as a one-step workflow) behind the
+        approval gate. Nothing runs until RiteSmith confirms the human decision."""
+        import json
+
+        from ritesmith.core.approval_gate import script_workflow
+
+        if artifact_orm.artifact_type == "trama_workflow":
+            content = version_orm.content
+        else:
+            content = json.dumps(
+                script_workflow(artifact_id=artifact_orm.artifact_id, input_data=input_data)
+            )
+            input_data = None
+        plan = await self.db.get(PlanORM, exec_orm.plan_id)
+        if plan is not None and (plan.policy_decision or {}).get("decision") != "require_approval":
+            # Execution asked for a decision the build did not foresee: record it, so
+            # privileged callbacks also wait for the gate's confirmation.
+            plan.policy_decision = {"decision": "require_approval", "reason": "Execution policy"}
+            await self.db.flush()
+        gate = {
+            "settings": self.settings,
+            "plan_id": exec_orm.plan_id,
+            "title": self.approval_title or (plan.intent if plan else artifact_orm.name),
+            "capabilities": sorted(grants),
+            "route": ((plan.context or {}).get("approval") if plan else None),
+        }
+        await self._run_workflow(exec_orm, content, input_data, gate=gate)
+
     async def _run_workflow(
-        self, exec_orm: ExecutionORM, content: str, input_data: dict | None
+        self,
+        exec_orm: ExecutionORM,
+        content: str,
+        input_data: dict | None,
+        gate: dict | None = None,
     ) -> None:
         import json
 
@@ -612,6 +657,10 @@ class ExecutionService:
             definition = bind_workflow_grants(
                 definition, self.settings, exec_orm.execution_id, exec_orm.plan_id
             )
+            if gate:
+                from ritesmith.core.approval_gate import gated
+
+                definition = gated(definition, **gate)
 
         if self.settings.workflow_delegation_enabled and self.settings.workflow_engine_url:
             from ritesmith.core.delegation import DelegationService, SubmissionUnknown
