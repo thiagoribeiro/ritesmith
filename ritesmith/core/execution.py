@@ -239,17 +239,13 @@ class ExecutionService:
                     await self._run_workflow(exec_orm, version_orm.content, req.input)
             else:
                 profile = (version_orm.metadata_ or {}).get("runtime_profile", "transform_only")
-                # Legacy Lua validation lacks fixture isolation. Only Luau may
-                # receive privileged external script grants.
+                # Scripts never receive privileged external grants (see external_mcp_policy).
                 await self._run_lua(
                     exec_orm,
                     version_orm,
                     req.input,
                     profile=profile,
                     artifact_type=artifact_orm.artifact_type,
-                    external_grants=grants
-                    if artifact_orm.artifact_type == "luau_script"
-                    else set(),
                 )
         except Exception as e:
             exec_orm.status = ExecutionStatus.failed
@@ -302,7 +298,6 @@ class ExecutionService:
         input_data: dict | None,
         profile: str = "transform_only",
         artifact_type: str = "lua_script",
-        external_grants: set[str] | None = None,
     ) -> None:
         if exec_orm.dry_run:
             exec_orm.status = ExecutionStatus.succeeded
@@ -312,8 +307,8 @@ class ExecutionService:
 
         from ritesmith.runtime.external_mcp_policy import grant_execution
 
-        # Scope the grant to this invocation, not subsequent repair, tests or regeneration.
-        with grant_execution(external_grants or set()):
+        # Scripts run with no external grants, even inside a granted caller's context.
+        with grant_execution(set()):
             result = await self._script_runtime(artifact_type).execute(
                 content=version_orm.content,
                 input_data=input_data or {},

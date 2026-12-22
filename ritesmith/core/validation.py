@@ -89,17 +89,22 @@ class ValidationPipeline:
         errors: list[str] = []
         warnings: list[str] = []
 
-        if artifact_type == "lua_script":
-            from ritesmith.runtime.external_mcp_policy import script_grants
+        if artifact_type in ("lua_script", "luau_script"):
+            from ritesmith.runtime.external_mcp_policy import privileged_references
 
-            if script_grants(content, profile):
+            if names := privileged_references(content):
                 checks.append(
                     ValidationCheck(
-                        name="external_mcp_effects_require_luau",
+                        name="external_mcp_privileged_in_script",
                         status="failed",
-                        message="Privileged MCP tools require Luau and fixture-based validation",
+                        message=(
+                            "Scripts cannot call privileged MCP tools ("
+                            + ", ".join(sorted(names))
+                            + "); use a direct call or a workflow step"
+                        ),
                     )
                 )
+        if artifact_type == "lua_script":
             checks.extend(self._check_syntax(content))
             checks.extend(self._check_forbidden_tokens(content))
             checks.extend(self._check_size(content, constraints))

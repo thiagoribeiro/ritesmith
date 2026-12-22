@@ -385,22 +385,23 @@ credential in tool arguments. The legacy stdio surface exposes only public reads
 from the imported bridge.
 
 Generation can discover all permitted contracts, but live probes cannot call
-privileged tools. In Luau, use fully qualified `tools.mcp_calendar.create_event(...)`
-references. Validation uses fixtures; approved artifact execution grants only the
-concrete referenced capabilities in its runtime profile, and rejects ungranted
-calls (including computed capability names). Risk is recomputed before execution,
-so a declaration of low risk cannot bypass approval. Privileged legacy Lua calls
-are denied. Approved Trama executions receive capability- and execution-bound
-signed grants on the matching RiteSmith callbacks. The shared Trama credential
-alone cannot invoke privileged imported tools; canceled plans are refused.
+privileged tools. There is one way to run each privileged (write or sensitive)
+tool: an authenticated direct MCP call, or a step of an approved Trama workflow.
+Scripts never receive grants, and validation rejects a script that references a
+privileged tool. Workflow risk is recomputed before execution, so a declaration of
+low risk cannot bypass approval. Approved Trama executions receive capability- and
+execution-bound signed grants on the matching RiteSmith callbacks. The shared Trama
+credential alone cannot invoke privileged imported tools; canceled plans are refused.
 The grants authorize the approved workflow procedure, not each dynamic input.
 No exactly-once external write guarantee is implied.
 
-the agent client keeps the ordinary `run_script` read-only. For immediate complex effects
-the text agent can prepare a script without executing it, then use the existing
-version approval path after explicit confirmation. Imported direct privileged
-tools also require text-channel confirmation; they are not automatically added to
-voice. Voice still has the previously authorized public read-only path.
+`RITESMITH_EXTERNAL_MCP_WRITES_REQUIRE_APPROVAL=false` keeps each workflow's declared
+risk, so workflows using privileged tools run without human approval (critical tools
+stay denied). Use it only where every caller is trusted.
+
+The agent client keeps `run_script` read-only. Immediate privileged effects are
+direct calls, confirmed by the client in text channels; they are not automatically
+added to voice. Voice still has the previously authorized public read-only path.
 
 Use the upstream tool names as keys; values are stable Luau-safe aliases. For a
 Streamable HTTP endpoint use `"transport":"streamable_http"`. Optional `headers`

@@ -235,6 +235,8 @@ class Settings(BaseSettings):
     workflow_engine_url: str | None = None
     # Development only: accept workflows without Trama, with a synthetic trama_* id.
     workflow_stub: bool = False  # RITESMITH_WORKFLOW_STUB
+    # false = workflows using privileged external MCP tools run without human approval.
+    external_mcp_writes_require_approval: bool = True
     # Delegations whose acceptance Trama never confirmed are closed after this window;
     # their execution grants stop working from then on.
     submission_unknown_ttl_seconds: int = 900  # RITESMITH_SUBMISSION_UNKNOWN_TTL_SECONDS

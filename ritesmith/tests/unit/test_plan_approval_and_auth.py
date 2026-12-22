@@ -1,5 +1,6 @@
 """Follow-ups to #37: REST auth, human plan approval, unconfirmed submissions."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -233,12 +234,15 @@ def privileged_write(monkeypatch):
     )
 
 
-async def test_artifact_lists_its_privileged_capabilities(
+async def test_workflow_lists_its_privileged_capabilities(
     db_session, make_client, privileged_write
 ):
-    source = "function run() return tools.mcp_example.write({value = 1}) end"
+    body = {"capability_name": "mcp_example.write", "input": {}}
+    definition = {
+        "nodes": [{"action": {"request": {"url": "http://rs/trama/execute", "body": body}}}]
+    }
     artifact, version = await make_artifact(
-        db_session, artifact_type="luau_script", content=source, runtime_profile="side_effects"
+        db_session, artifact_type="trama_workflow", content=json.dumps(definition)
     )
     async with make_client() as client:
         got = await client.get(f"/artifacts/{artifact.artifact_id}")
@@ -247,3 +251,26 @@ async def test_artifact_lists_its_privileged_capabilities(
             f"/artifacts/{artifact.artifact_id}/versions/{version.version}/approve"
         )
         assert approval.json()["privileged_capabilities"] == ["mcp_example.write"]
+
+
+async def test_scripts_cannot_reference_privileged_tools(privileged_write):
+    from ritesmith.core.validation import ValidationPipeline
+
+    source = "function run() return tools.mcp_example.write({value = 1}) end"
+    result = await ValidationPipeline(get_settings()).run(
+        source, "luau_script", profile="side_effects"
+    )
+    assert not result.valid
+    assert any(c.name == "external_mcp_privileged_in_script" for c in result.checks)
+
+
+def test_write_approval_flag_keeps_declared_risk(privileged_write, monkeypatch):
+    from ritesmith.runtime.external_mcp_policy import risk_floor
+
+    assert risk_floor({"mcp_example.write"}, "low") == "high"
+    from ritesmith import config
+
+    monkeypatch.setattr(
+        config, "get_settings", lambda: _settings(external_mcp_writes_require_approval=False)
+    )
+    assert risk_floor({"mcp_example.write"}, "low") == "low"

@@ -153,20 +153,13 @@ async def test_real_mcp_and_approved_luau(transport, db_session, register_provid
                 runtime_profile="side_effects",
             )
             service = ExecutionService(db=db_session, settings=settings)
-            request = CreateExecutionRequest(artifact_id=artifact.artifact_id)
-            assert (await service.create_execution(request)).status == ExecutionStatus.waiting
+            # Scripts never receive privileged grants, approved or not.
             token = issue_approval_token(settings, artifact.artifact_id, version.version)
-            approved = request.model_copy(update={"approval_token": token})
-            dry = await service.create_execution(approved.model_copy(update={"dry_run": True}))
-            assert dry.status == ExecutionStatus.succeeded
+            request = CreateExecutionRequest(artifact_id=artifact.artifact_id, approval_token=token)
+            result = await service.create_execution(request)
+            assert result.status == ExecutionStatus.failed
+            assert "authorization" in str(result.error)
             assert calls == [4]
-            result = await service.create_execution(approved)
-            assert result.status == ExecutionStatus.succeeded, result.error
-            assert result.output == {"data": {"value": 7}}
-            assert calls == [4, 7]
-            after = await runtime.execute(source, {}, {}, profile="side_effects")
-            assert after.error and "authorization" in after.error
-            assert calls == [4, 7]
         finally:
             await asyncio.to_thread(provider.client.close)
 

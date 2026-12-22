@@ -311,11 +311,6 @@ class GenerationService:
                     runtime_profile=profile,
                 )
 
-            from ritesmith.runtime.external_mcp_policy import risk_floor, script_grants
-
-            llm_response.risk_assessment = risk_floor(
-                script_grants(script, profile), llm_response.risk_assessment
-            )
             llm_response.runtime_profile = profile
             final_response = llm_response
 
