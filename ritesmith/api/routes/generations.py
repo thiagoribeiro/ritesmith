@@ -28,20 +28,20 @@ async def generate(
 ) -> GeneratedArtifactResponse:
     """Generate a capability or workflow from a natural-language intent.
 
-    RiteSmith automatically decides whether to produce a Lua script or a Trama
+    RiteSmith automatically decides whether to produce a Luau script or a Trama
     workflow based on intent analysis — the caller does not need to specify a type.
     """
     return await dispatcher.dispatch(req)
 
 
-@router.post("/lua", response_model=GeneratedArtifactResponse, include_in_schema=False)
+@router.post("/script", response_model=GeneratedArtifactResponse, include_in_schema=False)
 @limiter.limit("10/minute")
-async def generate_lua(
+async def generate_script(
     request: Request,
     req: GenerateScriptRequest,
     service: GenerationService = Depends(get_generation_service),
 ) -> GeneratedArtifactResponse:
-    return await service.generate_lua(req)
+    return await service.generate_script(req)
 
 
 @router.post("/trama-workflow", response_model=GeneratedArtifactResponse, include_in_schema=False)

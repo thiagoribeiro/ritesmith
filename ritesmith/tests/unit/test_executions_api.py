@@ -32,7 +32,7 @@ async def lua_artifact_id(exec_client, db_session):
         "/artifacts",
         json={
             "name": "exec_test_double",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(input, context)\n  return {result = (input.value or 0) * 2}\nend",
             "description": "Doubles input value",
             "risk_level": "low",
@@ -49,7 +49,7 @@ async def high_risk_artifact_id(exec_client):
         "/artifacts",
         json={
             "name": "exec_test_high_risk",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(input, context)\n  return {ok = true}\nend",
             "risk_level": "high",
         },
@@ -65,7 +65,7 @@ async def critical_artifact_id(exec_client):
         "/artifacts",
         json={
             "name": "exec_test_critical",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(input, context)\n  return {ok = true}\nend",
             "risk_level": "critical",
         },
@@ -223,7 +223,7 @@ async def test_policy_evaluate_low_risk_allowed(exec_client):
         "/policies/evaluate",
         json={
             "operation": "execute",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "risk_level": "low",
         },
     )
@@ -237,7 +237,7 @@ async def test_policy_evaluate_critical_denied(exec_client):
         "/policies/evaluate",
         json={
             "operation": "execute",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "risk_level": "critical",
         },
     )

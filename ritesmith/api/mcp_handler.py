@@ -184,7 +184,7 @@ def _build_tools() -> list[Tool]:
                     "query": {"type": "string"},
                     "artifact_type": {
                         "type": "string",
-                        "enum": ["luau_script", "lua_script", "trama_workflow"],
+                        "enum": ["luau_script", "trama_workflow"],
                     },
                     "limit": {"type": "integer", "default": 10},
                 },

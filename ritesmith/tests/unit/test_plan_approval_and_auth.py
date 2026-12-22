@@ -39,7 +39,7 @@ async def test_every_rest_router_requires_the_service_token(make_client):
             ("get", "/capabilities"),
             ("get", "/artifacts"),
             ("get", "/executions/exec_missing"),
-            ("post", "/generate/lua"),
+            ("post", "/generate/script"),
         ]:
             resp = await getattr(client, method)(path)
             assert resp.status_code == 401, (method, path, resp.status_code)
@@ -101,7 +101,7 @@ async def test_approving_an_execute_plan_runs_it(make_client):
             json={
                 "intent": "risky but approved",
                 "mode": "execute",
-                "requested_artifact_types": ["lua_script"],
+                "requested_artifact_types": ["luau_script"],
                 "reuse_policy": "force_new",
             },
         )

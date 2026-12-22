@@ -20,7 +20,7 @@ async def test_valid_lua_script_passes():
     pipeline = ValidationPipeline(make_settings())
     result = await pipeline.run(
         "function run(input, ctx) return {result = input.x} end",
-        "lua_script",
+        "luau_script",
     )
     assert result.valid is True
     assert result.errors == []
@@ -31,7 +31,7 @@ async def test_forbidden_require_fails():
     pipeline = ValidationPipeline(make_settings())
     result = await pipeline.run(
         "require('socket')\nfunction run(input, ctx) return {} end",
-        "lua_script",
+        "luau_script",
     )
     assert result.valid is False
     assert any("require" in e for e in result.errors)
@@ -42,7 +42,7 @@ async def test_forbidden_os_fails():
     pipeline = ValidationPipeline(make_settings())
     result = await pipeline.run(
         "function run(input, ctx) os.execute('id') return {} end",
-        "lua_script",
+        "luau_script",
     )
     assert result.valid is False
     assert any("os" in e for e in result.errors)
@@ -50,11 +50,11 @@ async def test_forbidden_os_fails():
 
 @pytest.mark.asyncio
 async def test_size_limit_lines_fails():
-    # Gera script com 70 linhas
-    lines = ["-- comment"] * 68 + ["function run(input, ctx) return {} end", ""]
+    # Gera script com 100 linhas (o limite Luau é 1.5x 60)
+    lines = ["-- comment"] * 98 + ["function run(input, ctx) return {} end", ""]
     script = "\n".join(lines)
     pipeline = ValidationPipeline(make_settings())
-    result = await pipeline.run(script, "lua_script")
+    result = await pipeline.run(script, "luau_script")
     assert result.valid is False
     assert any("linhas" in e or "lines" in e.lower() for e in result.errors)
 
@@ -62,7 +62,7 @@ async def test_size_limit_lines_fails():
 @pytest.mark.asyncio
 async def test_missing_run_function_fails():
     pipeline = ValidationPipeline(make_settings())
-    result = await pipeline.run("local x = 42", "lua_script")
+    result = await pipeline.run("local x = 42", "luau_script")
     assert result.valid is False
     assert any("run" in e for e in result.errors)
 
@@ -76,7 +76,7 @@ function run(input, ctx)
     return {data = r.body}
 end
 """
-    result = await pipeline.run(script, "lua_script", profile="transform_only")
+    result = await pipeline.run(script, "luau_script", profile="transform_only")
     assert result.valid is False
     assert any("http" in e for e in result.errors)
 
@@ -86,14 +86,14 @@ async def test_http_in_readonly_network_passes():
     pipeline = ValidationPipeline(make_settings())
     script = """
 function run(input, ctx)
-    local r = http.request("GET", "https://api.example.com")
+    local r = tools.http.request({ method = "GET", url = "https://api.example.com" })
     return {status = r.status}
 end
 """
-    result = await pipeline.run(script, "lua_script", profile="readonly_network")
+    result = await pipeline.run(script, "luau_script", profile="readonly_network")
     # http.request é permitido em readonly_network
     allowed_primitives_check = next(
-        (c for c in result.checks if c.name == "allowed_primitives"), None
+        (c for c in result.checks if c.name == "tools_in_profile"), None
     )
     assert allowed_primitives_check is not None
     assert allowed_primitives_check.status == "passed"
@@ -102,7 +102,7 @@ end
 @pytest.mark.asyncio
 async def test_syntax_error_fails():
     pipeline = ValidationPipeline(make_settings())
-    result = await pipeline.run("function run( invalid ~~~", "lua_script")
+    result = await pipeline.run("function run( invalid ~~~", "luau_script")
     assert result.valid is False
     assert any(c.name == "syntax" and c.status == "failed" for c in result.checks)
 
@@ -129,7 +129,7 @@ async def test_test_cases_pass():
         {"input": {"n": 5}, "expected_output": {"doubled": 10}},
         {"input": {"n": 0}, "expected_output": {"doubled": 0}},
     ]
-    result = await pipeline.run(script, "lua_script", test_cases=test_cases)
+    result = await pipeline.run(script, "luau_script", test_cases=test_cases)
     assert result.valid is True
     assert all(c.status == "passed" for c in result.checks if c.name.startswith("test_case_"))
 
@@ -141,7 +141,7 @@ async def test_test_cases_fail():
     test_cases = [
         {"input": {"n": 5}, "expected_output": {"doubled": 10}},
     ]
-    result = await pipeline.run(script, "lua_script", test_cases=test_cases)
+    result = await pipeline.run(script, "luau_script", test_cases=test_cases)
     assert result.valid is False
     assert any(c.name == "test_case_0" and c.status == "failed" for c in result.checks)
 
@@ -157,7 +157,7 @@ async def test_validate_endpoint_valid(client):
         "/validate",
         json={
             "content": "function run(input, ctx) return {ok = true} end",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
         },
     )
     assert response.status_code == 200
@@ -173,7 +173,7 @@ async def test_validate_endpoint_forbidden_token(client):
         "/validate",
         json={
             "content": "require('os')\nfunction run(i, c) return {} end",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
         },
     )
     assert response.status_code == 200
@@ -205,7 +205,7 @@ async def test_validation_does_not_include_a_policy_check():
     v = ValidationPipeline(make_settings())
     result = await v.run(
         "function run(input, context) return { ok = true } end",
-        "lua_script",
+        "luau_script",
     )
     assert result.valid
     assert "policy" not in {c.name for c in result.checks}
@@ -217,7 +217,7 @@ async def test_valid_artifact_still_gated_by_policy_at_execution(client):
         "/artifacts",
         json={
             "name": "valid_but_high_risk",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(input, context) return { ok = true } end",
             "risk_level": "high",
         },

@@ -143,7 +143,7 @@ async def test_script_only_finishes_inline_and_propose_never_executes(make_clien
                 json={
                     "intent": "Double a number",
                     "mode": mode,
-                    "requested_artifact_types": ["lua_script"],
+                    "requested_artifact_types": ["luau_script"],
                     "reuse_policy": "force_new",
                 },
             )

@@ -19,7 +19,6 @@ from ritesmith.llm.openai_provider import OpenAIProvider
 from ritesmith.llm.script_candidate import ScriptCandidateError, expand_script
 from ritesmith.registry.models import Artifact as ArtifactORM
 from ritesmith.registry.models import GenerationJob
-from ritesmith.runtime.lua import LuaScriptRuntime
 from ritesmith.schemas.artifact import ValidationCheck, ValidationResult
 from ritesmith.tests.fakes.llm import ScriptedLLM
 from ritesmith.workflows.semantic import compile_plan
@@ -70,10 +69,6 @@ def test_body_prompts_do_not_require_a_function_inside_body():
     assert "statements only" in system and "statements only" in user
     assert "Define exactly ONE global function" in prompts.luau_generation_system()
     assert "Keep the entry point" in prompts.luau_repair_system()
-
-
-def test_lua_syntax_check_cannot_execute_top_level_code():
-    assert LuaScriptRuntime(Settings()).validate_syntax("error('must never run')") == []
 
 
 def test_strict_certification_requires_a_passed_check():
@@ -195,7 +190,7 @@ async def test_exhausted_script_returns_422_and_retains_failed_attempts(
         llm=llm, settings=Settings(generation_luau_assembly=True, require_tests_min_risk="off")
     ) as client:
         response = await client.post(
-            "/generate/lua",
+            "/generate/script",
             json={
                 "intent": "Convert Celsius",
                 "language": "luau",

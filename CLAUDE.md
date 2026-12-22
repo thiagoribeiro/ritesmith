@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-RiteSmith is a control plane that turns an LLM-expressed intent into deterministic, reusable, versioned artifacts (Lua scripts or Trama workflow definitions), rather than keeping the LLM in the runtime loop. Flow: **decide → define → execute**. The LLM is called once to generate/repair an artifact; a Postgres-backed registry stores it (full-text search for reuse); a sandboxed Lua runtime (`lupa`) or a delegated [Trama](https://trama.run) workflow engine executes it without further LLM involvement.
+RiteSmith is a control plane that turns an LLM-expressed intent into deterministic, reusable, versioned artifacts (Luau scripts or Trama workflow definitions), rather than keeping the LLM in the runtime loop. Flow: **decide → define → execute**. The LLM is called once to generate/repair an artifact; a Postgres-backed registry stores it (full-text search for reuse); the sandboxed Luau runtime (LunarDyson) or a delegated [Trama](https://trama.run) workflow engine executes it without further LLM involvement.
 
-Read `README.md` for the full concept, API surface, and example (Bitcoin price monitor). It contains the canonical architecture diagram and the Lua/workflow contracts — don't duplicate that here, just be aware it exists and is kept current.
+Read `README.md` for the full concept, API surface, and example (Bitcoin price monitor). It contains the canonical architecture diagram and the script/workflow contracts — don't duplicate that here, just be aware it exists and is kept current.
 
 ## Commands
 
@@ -52,7 +52,7 @@ docker run --rm --name ritesmith-postgres -e POSTGRES_USER=ritesmith -e POSTGRES
 ```
 POST /generate or POST /plans
   → GenerationDispatcher.dispatch()          (ritesmith/core/generation_dispatcher.py)
-      → LLMProvider.analyze_intent()          decides lua_script vs trama_workflow
+      → LLMProvider.analyze_intent()          decides luau_script vs trama_workflow
       → GenerationService.generate_lua()       or WorkflowGenerationService.generate_workflow()
           → reuse.check_reuse()                FTS search first; skip generation if a good match exists
           → LLM.generate_lua() / repair_lua()   loop up to settings.generation_max_attempts
@@ -67,26 +67,26 @@ POST /generate or POST /plans
 `ExecutionService` (`ritesmith/core/execution.py`) is the only path that actually runs an artifact:
 1. Idempotency-key short-circuit.
 2. `PolicyEngine.evaluate()` — `deny` stops the request; `require_approval` without an `approval_token` parks it in `waiting`.
-3. Routes by `artifact_type`: `lua_script` → `LuaScriptRuntime.execute()` (in-process sandbox); `trama_workflow` → either delegated to a real Trama engine (`RITESMITH_WORKFLOW_ENGINE_URL` + `workflow_delegation_enabled`) or stubbed with a synthetic delegated id.
-4. On a Lua **contract crash** (error message prefixed `Runtime error:` / `Syntax/load error:`) the artifact is auto-deprecated and a background regeneration task is kicked off (`_deprecate_and_regen` / `_background_regen`) using the original `GenerationJob.goal` — this is how the system self-heals a bad artifact without a human in the loop.
+3. Routes by `artifact_type`: `luau_script` → `LuauScriptRuntime.execute()` (LunarDyson); legacy `lua_script` rows run their `ported_to` replacement or fail and are regenerated; `trama_workflow` → either delegated to a real Trama engine (`RITESMITH_WORKFLOW_ENGINE_URL` + `workflow_delegation_enabled`) or stubbed with a synthetic delegated id.
+4. On a script **contract crash** (error message prefixed `Runtime error:` / `Syntax/load error:`) the artifact is auto-deprecated and a background regeneration task is kicked off (`_deprecate_and_regen` / `_background_regen`) using the original `GenerationJob.goal` — this is how the system self-heals a bad artifact without a human in the loop.
 
 ### PolicyEngine
 
 Ordered rule evaluation, first match wins (`ritesmith/core/policy.py`): shell scripts always denied → risk level `critical` denied, `high`/`medium` require approval, `low` auto-allowed (if `allow_unapproved_low_risk`) → `trama_workflow` delegation requires approval → fallback to `RITESMITH_POLICY_DEFAULT` (default `deny`). This same engine is invoked both at plan-build time and at execution time — plans can look "approved" but execution still re-checks policy independently.
 
-### Tool providers — the dual Lua/MCP surface
+### Tool providers — the dual Luau/MCP surface
 
 `ritesmith/runtime/providers/` implements one class per namespace (`market`, `web`, `telegram`, `calendar`, `email`, `duckdb`, `obsidian`, `grafana`, `home` (example; real deployments ship a plugin), `casp`, `reports`, `stat`...), each a `ToolProvider` subclass (`ritesmith/runtime/providers/base.py`). A provider is the **single source of truth** for both surfaces:
-- `lua_functions()` → injected into the Lua sandbox as `namespace.function` globals, gated by `profile` (see below).
+- `lua_functions()` → exposed to Luau scripts as `tools.namespace.function`, gated by `profile` (see below).
 - `mcp_tools()` → registered directly in the standalone MCP server (`mcp-server/server.py`).
 
 `PROVIDERS` (`ritesmith/runtime/providers/__init__.py`) is the master list; `is_available()` gates registration on required env vars/config being present. `ritesmith/core/provider_registration.py` upserts provider manifests + derived capabilities into the DB registry at FastAPI startup (`_lifespan` in `ritesmith/api/app.py`). Adding a new integration means adding one `ToolProvider` subclass and appending it to `PROVIDERS` — everything else (manifest registration, capability listing, Lua injection, MCP tool listing) wires itself up automatically.
 
-### Lua sandbox and runtime profiles
+### Luau runtime and runtime profiles
 
-`ritesmith/runtime/sandbox.py` creates a fresh `lupa` Lua runtime per execution, strips dangerous globals (`io`, `os`, `debug`, `load`, `require`, ...), and injects only the host functions allowed for the artifact's declared **runtime profile** (`ritesmith/runtime/host_functions.py::PROFILES`): `transform_only` < `readonly_network` < `notification` < `sensitive_personal`; separately `analytics_local`, `filesystem_write`, `reporting`, `side_effects`; and `trusted_internal` (superset, used for CASP device-control scripts). Execution runs on a `ThreadPoolExecutor` with a timeout (`RITESMITH_LUA_TIMEOUT_MS`) — note the sandbox doc-comment: the executing thread is **not force-killed** on timeout, real isolation is deferred to a future subprocess/WASM sandbox.
+`ritesmith/runtime/luau.py` runs scripts on LunarDyson (the only script runtime; startup fails without it). A script starts with no I/O and reaches only the `tools.*` allowed by the artifact's declared **runtime profile** (`ritesmith/runtime/host_functions.py::PROFILES`): `transform_only` < `readonly_network` < `notification` < `sensitive_personal`; separately `analytics_local`, `filesystem_write`, `reporting`, `side_effects`; and `trusted_internal` (superset, used for CASP device-control scripts). LunarDyson enforces the VM deadline (`RITESMITH_LUA_TIMEOUT_MS`, name kept for existing deployments), memory and per-tool budgets. Scripts are type-checked (`luau-analyze`) before persisting; a nonstrict-only script is certified `nonstrict` and needs approval to run. Legacy `lua_script` rows are ported by `scripts/port_lua_artifacts.py`.
 
-Every Lua capability is a single `function run(input, context)` — input/output validated against JSON Schema before/after execution (`ritesmith/core/validation.py`).
+Every script capability is a single `function run(input, context)` — input/output validated against JSON Schema before/after execution (`ritesmith/core/validation.py`).
 
 ### CASP subsystem
 
@@ -114,4 +114,4 @@ A separate, minimal package (own `pyproject.toml`) meant to run as a stdio subpr
 - Tests need a **real** Postgres (`TEST_DATABASE_URL`), not sqlite/mocks — `conftest.py` drops/recreates the full schema per session and rolls back per test. There's no way to run the unit suite without a DB.
 - `pytest.mark.e2e` tests hit the real OpenAI API and are excluded from the default CI run (`pytest -m "not e2e"`).
 - IDs are ULIDs with a type prefix (`art_`, `gen_`, `plan_`, `exec_`, `trama_`) generated via `ritesmith/core/ids.py::generate_id`.
-- Outbound URLs (plan callback URLs, Lua `http.*` host functions) are checked against a private/loopback IP blocklist before use (`_is_safe_callback_url` in `planning.py`, `_BLOCKED_PATTERNS` in `host_functions.py`) — keep that check if you touch either call path, it's an SSRF guard, not incidental.
+- Outbound URLs (plan callback URLs, `tools.http.*` host functions) are checked against a private/loopback IP blocklist before use (`_is_safe_callback_url` in `planning.py`, `_BLOCKED_PATTERNS` in `host_functions.py`) — keep that check if you touch either call path, it's an SSRF guard, not incidental.

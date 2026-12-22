@@ -35,10 +35,10 @@ class MockPlanLLM(LLMProvider):
             domain="general",
             suggested_name="plan_capability",
             summary=f"Plan for: {goal[:60]}",
-            artifact_types=["lua_script"],
+            artifact_types=["luau_script"],
         ), _stats()
 
-    async def generate_lua(
+    async def generate_luau(
         self, goal: str = "", **kwargs
     ) -> tuple[LuaGenerationResponse, LLMCallStats]:
         name = goal[:40].lower().replace(" ", "_") if goal else "plan_script"
@@ -51,7 +51,7 @@ class MockPlanLLM(LLMProvider):
             runtime_profile="transform_only",
         ), _stats()
 
-    async def repair_lua(self, **kwargs) -> tuple[RepairResponse, LLMCallStats]:
+    async def repair_luau(self, **kwargs) -> tuple[RepairResponse, LLMCallStats]:
         raise AssertionError("repair should not be called in plan tests")
 
 
@@ -61,7 +61,7 @@ class MockHighRiskLLM(MockPlanLLM):
     async def generate_validation_tests(self, *args, **kwargs):
         return [{"input": {}, "expected_output": {"ok": True}, "source": "intent"}], _stats()
 
-    async def generate_lua(
+    async def generate_luau(
         self, goal: str = "", **kwargs
     ) -> tuple[LuaGenerationResponse, LLMCallStats]:
         return LuaGenerationResponse(

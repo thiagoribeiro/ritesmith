@@ -10,8 +10,7 @@ place of the request. A candidate is compatible when:
   - its runtime profile's host functions are a subset of the requested profile's
     (profile_subset — "effects ⊆");
   - its risk level is within the allowed ceiling;
-  - its artifact type matches (lua_script/luau_script are interchangeable run
-    targets; anything else must match exactly).
+  - its artifact type matches exactly.
 
 Missing schemas are handled conservatively: if the request imposes a contract the
 candidate cannot be *proven* to satisfy, it is rejected (regenerate rather than
@@ -24,7 +23,6 @@ from ritesmith.registry.search import SearchResult
 from ritesmith.runtime.host_functions import list_names_for_profile
 
 _RISK_ORDER = ["low", "medium", "high", "critical"]
-_SCRIPT_TYPES = {"lua_script", "luau_script"}
 
 
 def _norm_type(t: str | None) -> str | None:
@@ -117,7 +115,7 @@ def is_compatible(
         return False
 
     at = art.artifact_type
-    if not (requested_type in _SCRIPT_TYPES and at in _SCRIPT_TYPES) and at != requested_type:
+    if at != requested_type:
         return False
 
     cand_profile = (ver.metadata_ or {}).get("runtime_profile")

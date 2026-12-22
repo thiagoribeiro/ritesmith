@@ -7,7 +7,7 @@ async def test_create_artifact_returns_201(client):
         "/artifacts",
         json={
             "name": "get_btc_price",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(input) return {price = 50000} end",
             "description": "Fetches BTC price",
             "tags": ["crypto", "market"],
@@ -17,7 +17,7 @@ async def test_create_artifact_returns_201(client):
     body = response.json()
     assert body["artifact_id"].startswith("art_")
     assert body["name"] == "get_btc_price"
-    assert body["artifact_type"] == "lua_script"
+    assert body["artifact_type"] == "luau_script"
     assert body["status"] == "draft"
     assert body["version"] == 1
     assert body["content"] == "function run(input) return {price = 50000} end"
@@ -30,7 +30,7 @@ async def test_get_artifact_by_id(client):
         "/artifacts",
         json={
             "name": "my_artifact",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(i) return {} end",
         },
     )
@@ -55,7 +55,7 @@ async def test_list_artifact_versions(client):
         "/artifacts",
         json={
             "name": "versioned_art",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(i) return {v=1} end",
         },
     )
@@ -74,7 +74,7 @@ async def test_list_artifacts_filter_by_type(client):
         "/artifacts",
         json={
             "name": "lua_filter_test",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(i) return {} end",
         },
     )
@@ -90,7 +90,7 @@ async def test_list_artifacts_filter_by_type(client):
     response = await client.get("/artifacts?artifact_type=lua_script")
     assert response.status_code == 200
     body = response.json()
-    assert all(a["artifact_type"] == "lua_script" for a in body["artifacts"])
+    assert all(a["artifact_type"] == "luau_script" for a in body["artifacts"])
 
 
 @pytest.mark.asyncio
@@ -120,7 +120,7 @@ async def test_memory_search_full_text(client):
         "/artifacts",
         json={
             "name": "bitcoin_price_monitor",
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run(input) return {price = 50000} end",
             "description": "Monitors bitcoin cryptocurrency price drops",
             "tags": ["crypto", "bitcoin", "monitoring"],

@@ -294,7 +294,7 @@ configured.
 
 | Concept | What it is |
 |---|---|
-| **Capability** | A named, versioned, schema-validated script (`luau_script` by default, `lua_script` legacy) with input/output contracts, risk level, and side-effect declaration |
+| **Capability** | A named, versioned, schema-validated script (`luau_script`) with input/output contracts, risk level, and side-effect declaration |
 | **Artifact** | A stored capability or workflow definition — versioned, searchable, reusable |
 | **Plan** | A proposed set of capabilities + workflow generated from an intent, with optional approval gate |
 | **Semantic plan** | What the model writes for a workflow: calls, waits, conditions, parallel branches, bounded repeats. Compiled to Trama in code |
@@ -305,7 +305,7 @@ configured.
 
 ## Tool providers
 
-Providers are the single source of truth for both surfaces: Lua host functions (injected into the sandbox) and MCP tools (callable directly by the agent).
+Providers are the single source of truth for both surfaces: Luau tools (`tools.<ns>.<fn>` in scripts) and MCP tools (callable directly by the agent).
 
 | Namespace | What it provides | Requires |
 |---|---|---|
@@ -498,7 +498,7 @@ flowchart LR
   REC --> VAL[Certification + Policy]
   CMP --> VAL
   VAL --> REG
-  REG --> LUA[Script Runtime\nLunarDyson/Luau · lupa/Lua legacy]
+  REG --> LUA[Script Runtime\nLunarDyson/Luau]
   REG --> TR[Trama\ndurable execution]
   TR -->|/trama/execute| RS
   RS --> P
@@ -515,7 +515,7 @@ POST /generate
 ```
 
 ```http
-POST /generate/lua
+POST /generate/script
 POST /generate/trama-workflow
 ```
 
@@ -581,7 +581,7 @@ nondeterministic model, so watch it in `shadow` before you `enforce`.
 ### Artifacts
 
 ```http
-GET  /artifacts?query=extract+invoice&artifact_type=lua_script
+GET  /artifacts?query=extract+invoice&artifact_type=luau_script
 GET  /artifacts/{artifact_id}
 GET  /artifacts/{artifact_id}/versions
 GET  /artifacts/{artifact_id}/versions/{version}
@@ -602,7 +602,7 @@ POST /executions
 GET  /executions/{execution_id}
 ```
 
-Runs a Lua capability directly or delegates a workflow to Trama.
+Runs a Luau capability directly or delegates a workflow to Trama.
 
 ```json
 {
@@ -628,7 +628,7 @@ Called by Trama workflow task nodes to invoke RiteSmith capabilities without cal
 }
 ```
 
-Or for registered Lua artifacts:
+Or for registered Luau artifacts:
 
 ```json
 {
@@ -658,12 +658,11 @@ GET /metrics/
 
 ## Script contract
 
-RiteSmith generates two script runtimes, selected by `RITESMITH_SCRIPT_LANGUAGE`
-(`luau`, the default, or `lua`). New capabilities are `luau_script`; existing
-`lua_script` artifacts keep running on the legacy lupa runtime unchanged. Both
-expose a single `run` function and the same tool surface.
+Scripts are Luau, one `luau_script` artifact per capability with a single `run`
+function. The Lua (lupa) runtime was removed; legacy `lua_script` rows are ported
+with `scripts/port_lua_artifacts.py` (see below).
 
-**Luau (default)** — executed by the embedded [LunarDyson](https://github.com/thiagoribeiro/lunardyson)
+Scripts are executed by the embedded [LunarDyson](https://github.com/thiagoribeiro/lunardyson)
 runtime. Tools and provider functions are called as `tools.<ns>.<fn>({ ... })`, and
 generation injects typed signatures so the program is type-checked (`--!strict`)
 before it is ever run:
@@ -676,15 +675,7 @@ function run(input: Input, context: Context): Output
 end
 ```
 
-**Lua (legacy)** — executed by the lupa sandbox, host functions as bare globals:
-
-```lua
-function run(input, context)
-  return { result = "ok" }
-end
-```
-
-Rules (both runtimes):
+Rules:
 - `input` is validated against the input schema before execution; the return value
   against the output schema after
 - unsafe stdlib modules are disabled; host functions are explicit and profile-controlled
@@ -709,17 +700,26 @@ cheaply:
   the semantic gate.
 - **Real resource limits.** LunarDyson enforces a wall-clock/VM deadline that actually
   interrupts a runaway program, a memory budget via a custom allocator, and per-tool
-  and per-effect-class budgets — things the in-process lupa sandbox could not enforce
-  (its timeout could not kill a spinning thread).
+  and per-effect-class budgets — things the earlier in-process Lua sandbox could not
+  enforce (its timeout could not kill a spinning thread).
 - **Capability-first, default-deny.** A generated program starts with no I/O. It can
   only reach the outside world through the `tools.*` a host registered; a tool that was
   not registered does not exist in the program's environment.
 - **A stable, pinned language.** Luau is pinned to one upstream version, so the
   language the saved artifacts are written in does not drift when a dependency moves.
-  (The lupa path had silently become Lua 5.5.)
+  (The earlier Lua runtime had silently become Lua 5.5.)
 - **A benchmark decided it.** A 450-sample run showed the production model generates
   Luau that passes tests at the same rate as Lua (100% vs 100% on the primary model),
   so the move cost nothing in generation quality while adding the guarantees above.
+
+### Porting legacy Lua artifacts
+
+`python scripts/port_lua_artifacts.py --dry-run` lists live `lua_script` artifacts;
+without `--dry-run` it regenerates each one in Luau from its original goal, with the
+same contract and profile, retires the legacy row and records `ported_to` in its
+version metadata. Executions that still use the old id (stored workflows, clients) run
+the replacement. A legacy script that was not ported fails, is deprecated and is
+regenerated in the background on its first execution.
 
 LunarDyson is a separate, generic runtime (capability-first execution for untrusted
 Luau programs); RiteSmith is its first consumer. Not in production yet: the host-side
@@ -850,7 +850,6 @@ ssh user@host "cd ~/ritesmith/deploy && docker compose build && docker compose u
 | `RITESMITH_GENERATION_AGENT_ISOLATE_TOOLS` | `true` | Run validate/simulate/check_script in a separate process |
 | `RITESMITH_GENERATION_AGENT_TOOL_MEMORY_MB` / `..._TOOL_TIMEOUT_SECONDS` | `512` / `30` | Memory and time limit of that process |
 | `RITESMITH_LOCAL_TIMEZONE` | `UTC` | The user's time zone, for "tonight" and "until midnight" |
-| `RITESMITH_SCRIPT_LANGUAGE` | `luau` | Language for new scripts: `luau` (LunarDyson) or `lua` (lupa); falls back to `lua` if the lunardyson package is missing |
 | `RITESMITH_LUA_TIMEOUT_MS` | `1000` | Script VM timeout (both runtimes) |
 | `RITESMITH_LUA_MEMORY_LIMIT_MB` | `32` | Script memory budget |
 | `RITESMITH_LUA_SANDBOX_WORKERS` | `8` | Parallel script workers |
@@ -900,10 +899,9 @@ A Grafana dashboard is at `deploy/grafana/ritesmith.json`.
 
 - FastAPI HTTP API
 - PostgreSQL artifact registry with FTS (`tsvector` + GIN index) and versioning
-- LLM generation loop — Lua scripts and Trama v2 workflows
+- LLM generation loop — Luau scripts and Trama v2 workflows
 - Generate → validate → repair loop with attempt budget and backoff
-- Unified `POST /generate` — intent analysis routes automatically to Lua or workflow generation
-- Lua sandbox (`lupa` — configurable timeout, memory limit, workers)
+- Unified `POST /generate` — intent analysis routes automatically to script or workflow generation
 - Schema validation (input/output) at generation and execution time
 - Policy engine (risk-level based, deny-by-default)
 - `POST /plans` — high-level intent → plan endpoint
@@ -911,10 +909,10 @@ A Grafana dashboard is at `deploy/grafana/ritesmith.json`.
 - Execution status tracking and history
 - Idempotency keys
 - Audit log
-- Luau script runtime (LunarDyson) — default; type-checked before execution, with VM time / memory / tool / effect budgets; Lua (lupa) kept for legacy artifacts
+- Luau script runtime (LunarDyson) — type-checked before execution, with VM time / memory / tool / effect budgets
 - Server-issued approval tokens (HMAC per artifact version) gating policy-restricted executions
 - Split/join parallel nodes in generated Trama workflows
-- Tool providers (14 namespaces) — dual Lua / MCP surface
+- Tool providers (14 namespaces) — dual Luau / MCP surface
 - MCP server (`mcp-server/`)
 - Alembic migrations
 - Prometheus metrics (HTTP, LLM, generation, execution, audit) + Grafana dashboard
@@ -923,7 +921,7 @@ A Grafana dashboard is at `deploy/grafana/ritesmith.json`.
 - X-Request-ID correlation across requests, audit events, and logs
 - LLM retry with exponential backoff (transient errors)
 - Per-operation LLM `max_tokens` and `temperature` tuning
-- Graceful shutdown (drains Lua executor, disposes DB pool)
+- Graceful shutdown (drains the Luau executor, disposes DB pool)
 - HTTP connection pooling for all host function providers
 - Semantic workflow plans compiled to Trama (counters, joins, continuation in code)
 - Closed capability contracts, enforced at generation and at `/trama/execute`

@@ -10,8 +10,7 @@ class HealthResponse(BaseModel):
     status: str
     version: str
     time: str
-    # "lunardyson <version>" when luau scripts run on LunarDyson, "lupa" when the
-    # process fell back to the Lua sandbox (lunardyson missing).
+    # "lunardyson <version>": the only script runtime; "unavailable" if not installed.
     script_runtime: str
 
 
@@ -19,7 +18,7 @@ def _script_runtime() -> str:
     try:
         import lunardyson
     except Exception:
-        return "lupa"
+        return "unavailable"
     return f"lunardyson {lunardyson.version()}"
 
 

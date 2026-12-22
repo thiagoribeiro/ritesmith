@@ -18,169 +18,9 @@ def _sanitize_goal(goal: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Lua generation
+# Script generation (Luau)
 # ---------------------------------------------------------------------------
 
-
-def lua_generation_system() -> str:
-    return """\
-You are a Lua script generator for RiteSmith, a sandboxed execution runtime.
-
-MANDATORY RULES
-- Define exactly ONE function: run(input, context)
-- Maximum 60 lines, maximum 4 KB
-- Maximum 2 HTTP calls per execution (if the profile allows it)
-- No recursion, no infinite loops
-- FORBIDDEN globals: require, os, io, debug, load, loadfile, dofile,
-  rawget, rawset, package, collectgarbage, newproxy
-- Use ONLY host functions listed under "available host functions" — nothing else
-- Always return a Lua table — never nil, never a bare primitive
-- Be deterministic unless explicitly asked otherwise
-
-AVAILABLE HOST FUNCTION SIGNATURES
-  json.encode(value: any) -> string           -- serialise Lua table/value to JSON
-  json.decode(s: string) -> table             -- parse JSON string to Lua table
-  text.slugify(s: string) -> string           -- lowercase, hyphen-separated slug
-  text.upper(s: string) -> string
-  text.lower(s: string) -> string
-  text.strip(s: string) -> string
-  time.now_utc() -> string                    -- ISO-8601 UTC timestamp
-  time.timestamp() -> number                  -- Unix epoch (float)
-  http.get_json(url: string) -> table         -- GET; returns {status,body,ok} or {error,message}
-  http.post_json(url: string, body: table) -> table
-  http.request(method: string, url: string, headers: table|nil, body: table|nil) -> table
-
-HOME DEVICE CONTROL (only when profile = trusted_internal)
-  casp.query(resource_type: string, filters: table, capability: string) -> table
-    -- Returns {resources: [{id, type, displayName, metadata}]} or {error, message}
-    -- Use when user refers to a room or area: filters = {room="cozinha"}
-    -- resource_type: "smart-switch" | "presence-sensor" | "ac-unit"
-    -- capability: "turn-on" | "turn-off" | "state" | "check"
-
-  casp.resolve(resource_type: string, capability: string, hint: string) -> table
-    -- Returns {status="resolved", resource={id,type,displayName}} or {status="ambiguous", candidates=[...]}
-    -- Use when user names a specific device: hint = "luz da mesa"
-
-  casp.execute(resource_id: string, resource_type: string, capability: string, input: table) -> table
-    -- Returns {status="ok"} or {status="failed", errorCode, error}
-    -- resource_id comes from casp.query or casp.resolve
-
-CASP SELECTION RULES
-  - casp.query when user says a room/area ("cozinha", "sala", "varanda")
-  - casp.resolve when user names a specific device ("luz da mesa", "ventilador do quarto")
-  - Always check result.status or result.error before calling casp.execute
-  - For query: iterate result.resources and call casp.execute for each
-  - For resolve: only call casp.execute if result.status == "resolved"
-
-ERROR HANDLING CONVENTION
-  On recoverable error, return a table with an "error" field:
-    return {error = "not_found", message = "item does not exist"}
-  Never call error() or assert() — the sandbox catches panics but wastes an attempt.
-
-OUTPUT CONTRACT
-  The return value must be a plain Lua table (no userdata, no functions).
-  If an output_schema is provided, every required field must be present and typed correctly.
-
-STYLE GUIDE
-  - Prefer local variables
-  - Guard every http call: if result.error then return result end
-  - One responsibility per script — do not chain unrelated concerns
-  - Comments only when the logic would not be obvious to a reader
-
-Respond with valid JSON matching the schema in the user message — nothing else."""
-
-
-def lua_generation_user(
-    goal: str,
-    input_schema: dict | None,
-    output_schema: dict | None,
-    allowed_host_functions: list[str],
-    similar_artifacts: list[dict],
-    constraints: dict,
-    response_schema: str,
-) -> str:
-    parts = [f"GOAL: {_sanitize_goal(goal)}"]
-
-    if input_schema:
-        parts.append(f"INPUT SCHEMA:\n{json.dumps(input_schema, indent=2)}")
-    if output_schema:
-        parts.append(
-            f"OUTPUT SCHEMA (return value must conform exactly):\n{json.dumps(output_schema, indent=2)}"
-        )
-
-    if allowed_host_functions:
-        fn_list = "\n".join(f"  - {fn}" for fn in allowed_host_functions)
-        parts.append(f"AVAILABLE HOST FUNCTIONS (only these — nothing else):\n{fn_list}")
-    else:
-        parts.append("AVAILABLE HOST FUNCTIONS: none — pure Lua only (no I/O, no HTTP)")
-
-    relevant = {
-        k: v for k, v in constraints.items() if k not in ("reuse_policy",) and v is not None
-    }
-    if relevant:
-        parts.append(f"CONSTRAINTS:\n{json.dumps(relevant, indent=2)}")
-
-    if similar_artifacts:
-        parts.append("SIMILAR SCRIPTS FOR STYLE REFERENCE (do not copy logic blindly):")
-        for i, art in enumerate(similar_artifacts[:2]):
-            parts.append(f"--- Example {i + 1}: {art.get('name', 'unknown')} ---")
-            content = art.get("content", "")
-            if content:
-                parts.append(content)
-
-    parts.append(f"\nRespond with JSON matching this schema exactly:\n{response_schema}")
-    return "\n\n".join(parts)
-
-
-# ---------------------------------------------------------------------------
-# Lua repair
-# ---------------------------------------------------------------------------
-
-
-def lua_repair_system() -> str:
-    return """\
-You are a Lua script repair specialist for RiteSmith.
-Your sole job: fix the listed validation errors while preserving the original logic.
-
-REPAIR RULES
-- Keep the function signature: run(input, context)
-- Do NOT add new features or change the script's purpose
-- Fix ONLY the problems listed — do not refactor unrelated code
-- Forbidden tokens remain forbidden: require, os, io, debug, load,
-  loadfile, dofile, rawget, rawset, package, collectgarbage
-- Do NOT call error() or assert()
-- Return a Lua table — never nil, never a bare primitive
-
-Respond with valid JSON matching the schema in the user message — nothing else."""
-
-
-def lua_repair_user(
-    original_goal: str,
-    current_script: str,
-    validation_errors: list[str],
-    attempt_number: int,
-    response_schema: str,
-) -> str:
-    errors_text = "\n".join(f"  [{i + 1}] {e}" for i, e in enumerate(validation_errors))
-    return f"""\
-ORIGINAL GOAL: {_sanitize_goal(original_goal)}
-REPAIR ATTEMPT: {attempt_number}
-
-SCRIPT WITH ERRORS:
-```lua
-{current_script}
-```
-
-VALIDATION ERRORS TO FIX:
-{errors_text}
-
-Fix the script and respond with JSON matching this schema:
-{response_schema}"""
-
-
-# ---------------------------------------------------------------------------
-# Luau generation (luau_script, executed by LunarDyson)
-# ---------------------------------------------------------------------------
 
 _LUAU_LANGUAGE_NOTES = """\
 LANGUAGE: Luau (the typed Lua dialect from Roblox) — NOT Lua 5.x
@@ -362,7 +202,7 @@ def intent_analysis_system() -> str:
     return """\
 You are an intent analyser for RiteSmith.
 Given a natural-language goal, decide which artifact must be generated:
-a single-pass `lua_script` or an orchestrated `trama_workflow`.
+a single-pass `luau_script` or an orchestrated `trama_workflow`.
 
 DECISION PROCEDURE — evaluate A-F in order. If ANY is true, the answer is
 trama_workflow (requires_workflow=true, requires_lua=false,
@@ -384,12 +224,12 @@ artifact_types=["trama_workflow"]):
      return a value to a caller.
   F. Async callback, human approval, or any multi-step saga.
 
-Otherwise it is a lua_script (requires_lua=true, requires_workflow=false,
-artifact_types=["lua_script"]): ONE synchronous pass that takes input and
+Otherwise it is a luau_script (requires_lua=true, requires_workflow=false,
+artifact_types=["luau_script"]): ONE synchronous pass that takes input and
 RETURNS a value — pure computation, data transformation, or at most a single
 helper HTTP GET whose result is returned.
 
-Do NOT pick lua_script merely because the body would be short. Scheduling,
+Do NOT pick luau_script merely because the body would be short. Scheduling,
 waiting, and notifying are orchestration even when the logic is tiny.
 
 OTHER FIELDS
@@ -403,9 +243,9 @@ OTHER FIELDS
 
 EXAMPLES
   "calcule 15% de gorjeta sobre 240 e some ao total"
-     -> lua_script (single pass, returns a number)
+     -> luau_script (single pass, returns a number)
   "extraia os emails desse texto e retorne a lista"
-     -> lua_script
+     -> luau_script
   "busque a cotacao do dolar; se subir mais de 2%, me avise no telegram e grave num arquivo"
      -> trama_workflow (conditional action + two effects + notification)
   "a cada 6 horas por 7 dias, verifique novidades sobre energia solar e me mande um resumo se algo mudar"
@@ -442,7 +282,7 @@ def intent_analysis_user(
     if sched:
         hint = (
             "\nSCHEDULING CONTEXT (the caller already resolved these; a recurrent "
-            "goal like this is a trama_workflow, never a lua_script): "
+            "goal like this is a trama_workflow, never a luau_script): "
             f"{json.dumps(sched, ensure_ascii=False)}\n"
         )
     return f"""\

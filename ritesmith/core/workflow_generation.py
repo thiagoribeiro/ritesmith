@@ -380,7 +380,7 @@ class WorkflowGenerationService:
                             )
                             .where(
                                 ArtifactORM.artifact_id.in_(missing),
-                                ArtifactORM.artifact_type.in_(["lua_script", "luau_script"]),
+                                ArtifactORM.artifact_type == "luau_script",
                                 ArtifactORM.status.not_in(["deprecated", "rejected", "archived"]),
                             )
                         )

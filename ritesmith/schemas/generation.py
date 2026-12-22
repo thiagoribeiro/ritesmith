@@ -17,7 +17,6 @@ class ScriptConstraints(BaseModel):
 
 class GenerateScriptRequest(BaseModel):
     intent: str = Field(..., min_length=1)
-    language: str | None = None  # "lua" | "luau"; None → settings.script_language
     required_capabilities: list[str] | None = None
     constraints: ScriptConstraints | None = None
     context: dict | None = Field(default=None, json_schema_extra=WORKFLOW_CONTEXT_SCHEMA)

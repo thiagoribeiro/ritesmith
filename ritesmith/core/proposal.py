@@ -10,7 +10,6 @@ from ritesmith.core.reuse import check_reuse
 from ritesmith.observability.generation import stage
 from ritesmith.registry.search import fts_search
 from ritesmith.runtime.host_functions import get_available_provider_capabilities
-from ritesmith.runtime.luau import effective_script_language
 
 
 async def prepare_proposal(
@@ -34,13 +33,13 @@ async def prepare_proposal(
         recall = await fts_search(
             db,
             goal,
-            artifact_types=["luau_script", "lua_script", "trama_workflow"],
+            artifact_types=["luau_script", "trama_workflow"],
             limit=max(5, settings.reuse_recall_limit),
         )
     reusable = await check_reuse(
         db,
         goal,
-        ["luau_script", "lua_script", "trama_workflow"],
+        ["luau_script", "trama_workflow"],
         constraints.get("reuse_policy", "prefer_reuse"),
         audit,
         input_schema=input_schema,
@@ -61,7 +60,7 @@ async def prepare_proposal(
         "context": context,
         "input_schema": input_schema,
         "output_schema": output_schema,
-        "language": effective_script_language(settings),
+        "language": "luau",
         "profile": profile,
         "allow_dependencies": allow_dependencies,
         "available_capabilities": get_available_provider_capabilities() + db_caps,
@@ -69,9 +68,7 @@ async def prepare_proposal(
             {
                 "name": r.artifact.name,
                 "content": r.version.content if r.version else "",
-                "kind": "script"
-                if r.artifact.artifact_type in ("lua_script", "luau_script")
-                else "workflow",
+                "kind": "script" if r.artifact.artifact_type == "luau_script" else "workflow",
             }
             for r in recall[:2]
         ],

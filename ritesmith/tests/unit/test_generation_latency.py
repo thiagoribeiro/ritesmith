@@ -314,7 +314,7 @@ async def test_unified_dispatch_consumes_candidate_without_second_call(db_sessio
             script=script_response("function run(input, context) return {result=42} end"),
         ),
     )
-    settings = Settings(script_language="lua", generation_parallel_tests=False)
+    settings = Settings(generation_parallel_tests=False)
     response = await GenerationDispatcher(db_session, llm, settings).dispatch(
         GenerateRequest(intent="unified unique test", constraints={"reuse_policy": "force_new"})
     )
@@ -434,15 +434,13 @@ async def test_test_generation_overlaps_candidate(db_session):
             await asyncio.sleep(0)
             return [{"input": {}, "expected_output": {"result": 42}}], LLMCallStats(model="test")
 
-        async def generate_lua(self, **kwargs):
+        async def generate_luau(self, **kwargs):
             await asyncio.wait_for(started.wait(), 1)
             return script_response(
                 "function run(input, context) return {result=42} end", risk_assessment="medium"
             ), LLMCallStats(model="test")
 
-    response = await GenerationService(
-        db_session, ParallelLLM(), Settings(script_language="lua")
-    ).generate_lua(
+    response = await GenerationService(db_session, ParallelLLM(), Settings()).generate_script(
         GenerateScriptRequest(
             intent="parallel test unique", constraints={"reuse_policy": "force_new"}
         )
@@ -498,14 +496,14 @@ async def test_compound_plan_binds_validated_script_before_persisting_workflow(d
             analysis=IntentAnalysis(
                 requires_lua=True,
                 requires_workflow=True,
-                artifact_types=["trama_workflow", "lua_script"],
+                artifact_types=["trama_workflow", "luau_script"],
             ),
             script=script,
             workflow=workflow_response(native),
         ),
     )
     response = await PlanBuilder(
-        db_session, llm, Settings(script_language="lua", generation_parallel_tests=False)
+        db_session, llm, Settings(generation_parallel_tests=False)
     ).build_plan(
         CreatePlanRequest(intent="compound unique test", mode="persist", reuse_policy="force_new")
     )
@@ -516,7 +514,7 @@ async def test_compound_plan_binds_validated_script_before_persisting_workflow(d
         definition["nodes"][0]["action"]["request"]["body"]["artifact_id"] == generated.artifact_id
     )
     assert response.steps[0].artifact_id == generated.artifact_id
-    assert generated.metadata["certification"] == "lua"
+    assert generated.metadata["certification"] == "strict"
     assert any(n["id"] == "rs_complete" for n in definition["nodes"])
     assert [method for method, _ in llm.calls] == ["propose"]
 
@@ -539,9 +537,7 @@ async def test_independent_tests_overlap_unified_proposal(db_session):
                 ),
             ), LLMCallStats(model="test")
 
-    response = await GenerationDispatcher(
-        db_session, ParallelProposal(), Settings(script_language="lua")
-    ).dispatch(
+    response = await GenerationDispatcher(db_session, ParallelProposal(), Settings()).dispatch(
         GenerateRequest(intent="unified parallel tests", constraints={"reuse_policy": "force_new"})
     )
     assert response.validation.valid
@@ -553,17 +549,17 @@ async def test_failed_primary_generation_uses_fallback_and_counts_attempts(db_se
     from ritesmith.core.exceptions import LLMError
 
     fallback = ScriptedLLM().queue(
-        "generate_lua", script_response("function run(input, context) return {result=42} end")
+        "generate_luau", script_response("function run(input, context) return {result=42} end")
     )
 
     class Primary(ScriptedLLM):
         def fallback(self):
             return fallback
 
-    primary = Primary().queue("generate_lua", LLMError("provider unavailable"))
+    primary = Primary().queue("generate_luau", LLMError("provider unavailable"))
     response = await GenerationService(
-        db_session, primary, Settings(script_language="lua", generation_parallel_tests=False)
-    ).generate_lua(
+        db_session, primary, Settings(generation_parallel_tests=False)
+    ).generate_script(
         GenerateScriptRequest(
             intent="fallback unique test", constraints={"reuse_policy": "force_new"}
         )
@@ -596,20 +592,20 @@ async def test_all_failed_workflow_calls_are_invalid(db_session):
 @pytest.mark.asyncio
 async def test_explicit_script_plan_preserves_network_permission_and_constraints(db_session):
     llm = ScriptedLLM().queue(
-        "generate_lua", script_response("function run(input, context) return {ok=true} end")
+        "generate_luau", script_response("function run(input, context) return {ok=true} end")
     )
     response = await PlanBuilder(
-        db_session, llm, Settings(script_language="lua", generation_parallel_tests=False)
+        db_session, llm, Settings(generation_parallel_tests=False)
     ).build_plan(
         CreatePlanRequest(
             intent="fetch a web page",
-            requested_artifact_types=["lua_script"],
+            requested_artifact_types=["luau_script"],
             reuse_policy="force_new",
             constraints={"allow_network": True, "max_lines": 12, "max_http_calls": 1},
         )
     )
     assert response.validations[0].valid
-    constraints = llm.called("generate_lua")[0]["constraints"]
+    constraints = llm.called("generate_luau")[0]["constraints"]
     assert constraints["runtime_profile"] == "readonly_network"
     assert constraints["max_lines"] == 12 and constraints["max_http_calls"] == 1
     assert not llm.called("analyze_intent")
@@ -617,7 +613,7 @@ async def test_explicit_script_plan_preserves_network_permission_and_constraints
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "path", ["/generate", "/generate/lua", "/generate/trama-workflow", "/plans"]
+    "path", ["/generate", "/generate/script", "/generate/trama-workflow", "/plans"]
 )
 async def test_http_rejects_unknown_example_with_422(make_client, path):
     async with make_client(llm=ScriptedLLM()) as client:

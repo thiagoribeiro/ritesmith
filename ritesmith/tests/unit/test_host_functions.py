@@ -100,7 +100,6 @@ def test_slugify(text, slug):
 
 def test_transform_only_profile_has_no_network():
     names = list_names_for_profile("transform_only")
-    assert "json.encode" in names
     assert not any(n.startswith("http.") for n in names)
 
 

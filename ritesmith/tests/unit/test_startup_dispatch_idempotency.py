@@ -70,7 +70,10 @@ async def test_a_failing_provider_does_not_block_the_others(db_session, monkeypa
 # POST /generate (GenerationDispatcher)
 # ---------------------------------------------------------------------------
 
-LUA_SCRIPT = "function run(input, context) return { doubled = (input.value or 0) * 2 } end"
+LUA_SCRIPT = (
+    "function run(input: { [string]: any }, context: { [string]: any }) "
+    "return { doubled = (input.value or 0) * 2 } end"
+)
 
 
 def _workflow_definition() -> dict:
@@ -96,15 +99,15 @@ def _workflow_definition() -> dict:
 async def test_script_intent_routes_to_script_generation(make_client):
     llm = ScriptedLLM()
     llm.queue("analyze_intent", intent(requires_lua=True, requires_workflow=False))
-    llm.queue("generate_lua", script_response(LUA_SCRIPT, name="doubler"))
+    llm.queue("generate_luau", script_response(LUA_SCRIPT, name="doubler"))
     async with make_client(llm=llm) as client:
         resp = await client.post(
             "/generate",
             json={"intent": unique("double a value"), "constraints": {"reuse_policy": "force_new"}},
         )
     assert resp.status_code == 200, resp.text
-    assert resp.json()["artifact"]["artifact_type"] == "lua_script"
-    assert [name for name, _ in llm.calls] == ["analyze_intent", "generate_lua"]
+    assert resp.json()["artifact"]["artifact_type"] == "luau_script"
+    assert [name for name, _ in llm.calls] == ["analyze_intent", "generate_luau"]
 
 
 async def test_workflow_intent_routes_to_workflow_generation(make_client):
@@ -124,20 +127,20 @@ async def test_workflow_intent_routes_to_workflow_generation(make_client):
 async def test_invalid_script_constraints_are_ignored(make_client):
     llm = ScriptedLLM()
     llm.queue("analyze_intent", intent(requires_workflow=False))
-    llm.queue("generate_lua", script_response(LUA_SCRIPT))
+    llm.queue("generate_luau", script_response(LUA_SCRIPT))
     async with make_client(llm=llm) as client:
         resp = await client.post(
             "/generate",
             json={"intent": unique("double"), "constraints": {"max_lines": "not-a-number"}},
         )
     assert resp.status_code == 200, resp.text
-    assert llm.called("generate_lua")[0]["constraints"] == {}
+    assert llm.called("generate_luau")[0]["constraints"] == {}
 
 
 async def test_intent_receives_constraints_and_context(make_client):
     llm = ScriptedLLM()
     llm.queue("analyze_intent", intent(requires_workflow=False))
-    llm.queue("generate_lua", script_response(LUA_SCRIPT))
+    llm.queue("generate_luau", script_response(LUA_SCRIPT))
     async with make_client(llm=llm) as client:
         await client.post(
             "/generate",

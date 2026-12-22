@@ -1,13 +1,5 @@
 """ValidationPipeline — executa checks em sequência sobre um artefato.
 
-Checks para lua_script (em ordem):
-1. SyntaxCheck          — carrega em Lupa, captura LuaError
-2. ForbiddenTokenCheck  — regex de tokens proibidos
-3. SizeLimitCheck       — máx 60 linhas, máx 4KB
-4. SchemaPresenceCheck  — deve ter 'function run(input'
-5. AllowedPrimitivesCheck — host functions usadas estão no profile?
-6. TestExecutionCheck   — executa test_cases fornecidos
-
 Política NÃO é verificada aqui: `valid` significa apenas "validado" (sintaxe,
 contrato, tipos, testes). A aprovação para execução é do PolicyEngine, no
 PlanBuilder e no ExecutionService (os três estados: gerado → validado → aprovado).
@@ -21,7 +13,7 @@ Checks para luau_script (LunarDyson):
 2. ForbiddenTokenCheck  — mesma deny-list + getfenv/setfenv/loadstring
 3. SizeLimitCheck       — limites 1.5× maiores (anotações de tipo ocupam espaço)
 4. SchemaPresenceCheck  — deve ter 'function run(input'
-5. TestExecutionCheck   — como no Lua, executando via LunarDyson
+5. TestExecutionCheck   — executa os test_cases via LunarDyson
 AllowedPrimitivesCheck (luau_tools_in_profile) é bloqueante: usar uma tool fora do
 profile só aparece no type check *strict* (que virou warning em P0.2), mas é uma
 fronteira de segurança, não refinamento de tipo — então checamos as referências
@@ -32,10 +24,9 @@ import asyncio
 import re
 
 from ritesmith.config import Settings, get_settings
-from ritesmith.runtime.host_functions import list_names_for_profile
 from ritesmith.schemas.artifact import ValidationCheck, ValidationResult
 
-# Tokens Lua absolutamente proibidos (deny-list conservador)
+# Tokens absolutamente proibidos (deny-list conservador)
 _FORBIDDEN_PATTERNS = [
     (re.compile(r"\brequire\b"), "uso de 'require' é proibido"),
     (re.compile(r"\bos\s*[\.\[]"), "módulo 'os' é proibido"),
@@ -51,7 +42,6 @@ _FORBIDDEN_PATTERNS = [
     (re.compile(r"\bnewproxy\s*\("), "função 'newproxy' é proibida"),
 ]
 
-_HOST_FN_CALL = re.compile(r"\b([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)\s*\(")
 _LUAU_TOOL_REF = re.compile(r"\btools\.([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)")
 
 _MAX_LINES = 60
@@ -89,7 +79,7 @@ class ValidationPipeline:
         errors: list[str] = []
         warnings: list[str] = []
 
-        if artifact_type in ("lua_script", "luau_script"):
+        if artifact_type == "luau_script":
             from ritesmith.runtime.external_mcp_policy import privileged_references
 
             if names := privileged_references(content):
@@ -104,18 +94,7 @@ class ValidationPipeline:
                         ),
                     )
                 )
-        if artifact_type == "lua_script":
-            checks.extend(self._check_syntax(content))
-            checks.extend(self._check_forbidden_tokens(content))
-            checks.extend(self._check_size(content, constraints))
-            checks.extend(self._check_schema_presence(content))
-            checks.extend(self._check_allowed_primitives(content, profile))
-
-            if test_cases and not any(c.status == "failed" for c in checks):
-                exec_checks = await self._check_test_execution(content, test_cases, profile)
-                checks.extend(exec_checks)
-
-        elif artifact_type == "luau_script":
+        if artifact_type == "luau_script":
             checks.extend(self._check_luau_tools_in_profile(content, profile))
             checks.extend(self._check_forbidden_tokens(content, extra=_LUAU_EXTRA_FORBIDDEN))
             checks.extend(self._check_size(content, constraints, factor=_LUAU_SIZE_FACTOR))
@@ -160,21 +139,6 @@ class ValidationPipeline:
     # ------------------------------------------------------------------
     # Checks individuais
     # ------------------------------------------------------------------
-
-    def _check_syntax(self, content: str) -> list[ValidationCheck]:
-        from ritesmith.runtime.lua import LuaScriptRuntime
-
-        rt = LuaScriptRuntime(self.settings)
-        errors = rt.validate_syntax(content)
-        if errors:
-            return [
-                ValidationCheck(
-                    name="syntax",
-                    status="failed",
-                    message=f"Lua syntax error: {errors[0]}",
-                )
-            ]
-        return [ValidationCheck(name="syntax", status="passed")]
 
     async def _check_luau_session(self, content, profile, input_schema, output_schema, cases):
         from ritesmith.runtime.validation_session import (
@@ -388,22 +352,6 @@ class ValidationPipeline:
             ]
         return [ValidationCheck(name="run_function", status="passed")]
 
-    def _check_allowed_primitives(self, content: str, profile: str) -> list[ValidationCheck]:
-        allowed = set(list_names_for_profile(profile))
-        used = {m.group(1) for m in _HOST_FN_CALL.finditer(content)}
-        # filtra chamadas que parecem host functions (têm namespace)
-        host_calls = {name for name in used if "." in name}
-        unknown = host_calls - allowed
-        if unknown:
-            return [
-                ValidationCheck(
-                    name="allowed_primitives",
-                    status="failed",
-                    message=f"Host functions não permitidas no profile '{profile}': {', '.join(sorted(unknown))}",
-                )
-            ]
-        return [ValidationCheck(name="allowed_primitives", status="passed")]
-
     def _check_json_syntax(self, content: str) -> list[ValidationCheck]:
         import json
 
@@ -412,49 +360,3 @@ class ValidationPipeline:
             return [ValidationCheck(name="json_syntax", status="passed")]
         except Exception as e:
             return [ValidationCheck(name="json_syntax", status="failed", message=str(e))]
-
-    async def _check_test_execution(
-        self,
-        content: str,
-        test_cases: list[dict],
-        profile: str,
-        luau: bool = False,
-    ) -> list[ValidationCheck]:
-        if luau:
-            from ritesmith.runtime.luau import LuauScriptRuntime
-
-            rt = LuauScriptRuntime(self.settings)
-        else:
-            from ritesmith.runtime.lua import LuaScriptRuntime
-
-            rt = LuaScriptRuntime(self.settings)
-        checks = []
-        for i, tc in enumerate(test_cases):
-            input_data = tc.get("input", {})
-            expected = tc.get("expected_output")
-            result = await rt.execute(content, input_data, {}, profile=profile)
-            if result.error:
-                checks.append(
-                    ValidationCheck(
-                        name=f"test_case_{i}",
-                        status="failed",
-                        message=f"Test case {i} error: {result.error}",
-                    )
-                )
-            elif expected is not None and result.output != expected:
-                checks.append(
-                    ValidationCheck(
-                        name=f"test_case_{i}",
-                        status="failed",
-                        message=f"Test case {i}: expected {expected}, got {result.output}",
-                    )
-                )
-            else:
-                checks.append(
-                    ValidationCheck(
-                        name=f"test_case_{i}",
-                        status="passed",
-                        message=f"Test case {i} passed",
-                    )
-                )
-        return checks

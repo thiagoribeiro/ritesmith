@@ -35,7 +35,7 @@ async def _propose(provider):
 async def test_copied_artifact_type_placeholder_does_not_discard_valid_script():
     provider = _provider(
         {
-            "analysis": {"artifact_types": ["lua_script OR trama_workflow"]},
+            "analysis": {"artifact_types": ["luau_script OR trama_workflow"]},
             "script": {"script": REFERENCE, "name": "notify_inactive", "description": "d"},
         }
     )

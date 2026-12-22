@@ -3,12 +3,11 @@
 Import individual metrics from here — never create Counter/Histogram elsewhere.
 """
 
-from prometheus_client import Counter, Gauge, Histogram
+from prometheus_client import Counter, Histogram
 
 _BUCKETS_LATENCY = (0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
 _BUCKETS_SMALL = (0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
 _BUCKETS_COUNT = (1, 2, 5, 10, 20, 50, 100, 500)
-_BUCKETS_DEPTH = (1, 2, 4, 8, 16, 32)
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 http_requests_total = Counter(
@@ -109,17 +108,6 @@ audit_write_failures_total = Counter(
     "ritesmith_audit_write_failures_total",
     "Audit events silently lost due to DB write failure",
     ["event_type"],
-)
-
-# ── Sandbox ──────────────────────────────────────────────────────────────────
-sandbox_queue_depth = Gauge(
-    "ritesmith_sandbox_queue_depth",
-    "Number of Lua scripts waiting in ThreadPoolExecutor queue",
-)
-sandbox_conversion_depth = Histogram(
-    "ritesmith_sandbox_conversion_depth",
-    "Max recursion depth reached during Lua↔Python table conversion",
-    buckets=_BUCKETS_DEPTH,
 )
 
 # Request-level SLO includes unsuccessful responses and all repair/fallback time.

@@ -8,11 +8,11 @@ Fluxo:
    - require_approval sem approval_token válido (emitido pelo servidor para
      este artifact_id:version, ver core/approval.py) → status=waiting, para aqui
 4. Roteia por artifact_type:
-   - lua_script → LuaScriptRuntime.execute() (lupa)
    - luau_script → LuauScriptRuntime.execute() (LunarDyson)
    - trama_workflow → DelegationService.delegate()
-   Um crash de contrato regenera o script no idioma configurado
-   (settings.script_language), então scripts Lua quebrados migram para Luau.
+   Um crash de contrato deprecia o script e o regenera a partir do objetivo
+   original. Artefatos legados lua_script (runtime removido) seguem o mesmo
+   caminho: falham, são depreciados e regenerados em Luau.
 5. Atualiza Execution com resultado e audit log
 """
 
@@ -41,12 +41,12 @@ from ritesmith.observability.metrics import (
 from ritesmith.registry.models import Execution as ExecutionORM
 from ritesmith.registry.models import GenerationJob
 from ritesmith.registry.service import RegistryService
-from ritesmith.runtime.lua import LuaScriptRuntime
 from ritesmith.runtime.luau import (
     LuauScriptRuntime,
     describe_tools_for_prompt,
     script_type_declarations,
 )
+from ritesmith.schemas.artifact import ArtifactType
 from ritesmith.schemas.execution import CreateExecutionRequest, Execution, ExecutionStatus
 from ritesmith.schemas.generation import GenerateScriptRequest, ScriptConstraints
 from ritesmith.schemas.policy import PolicyDecisionValue, PolicyEvaluationRequest
@@ -59,7 +59,7 @@ _CONTRACT_VIOLATION_PREFIX = "Output schema validation failed:"
 # Artifact IDs with a contract-repair background task currently running.
 # Prevents a hot artifact from spawning one LLM repair loop per execution
 # while a fix is already in flight. Process-local, same premise as the
-# ThreadPoolExecutor in runtime/sandbox.py and the CASP discovery cache.
+# Luau executor in runtime/luau.py and the CASP discovery cache.
 _repair_in_flight: set[str] = set()
 
 
@@ -88,11 +88,7 @@ class ExecutionService:
         self.audit = audit
         self.policy = PolicyEngine(settings)
         self.registry = RegistryService(db)
-        self.lua_runtime = LuaScriptRuntime(settings)
         self.luau_runtime = LuauScriptRuntime(settings)
-
-    def _script_runtime(self, artifact_type: str):
-        return self.luau_runtime if artifact_type == "luau_script" else self.lua_runtime
 
     async def create_execution(self, req: CreateExecutionRequest) -> Execution:
         # Existing executions predate the reservation table. Check them first.
@@ -107,6 +103,13 @@ class ExecutionService:
         if not pair:
             raise NotFoundError(f"Artifact '{req.artifact_id}' not found")
         artifact_orm, version_orm = pair
+        if artifact_orm.artifact_type == ArtifactType.lua_script:
+            # A ported legacy script runs as its Luau replacement, so workflows and
+            # clients that still hold the old id keep working.
+            ported = (version_orm.metadata_ or {}).get("ported_to")
+            if ported and (replacement := await self.registry.get_artifact_with_version(ported)):
+                artifact_orm, version_orm = replacement
+                req = req.model_copy(update={"artifact_id": ported, "version": None})
 
         # 3. Create execution record
         now = datetime.now(UTC)
@@ -140,9 +143,7 @@ class ExecutionService:
 
         # 4. Policy evaluation
         _exec_start = time.perf_counter()
-        _runtime = {"trama_workflow": "trama", "luau_script": "luau"}.get(
-            artifact_orm.artifact_type, "lua"
-        )
+        _runtime = "trama" if artifact_orm.artifact_type == "trama_workflow" else "luau"
         version_meta = version_orm.metadata_ if isinstance(version_orm.metadata_, dict) else {}
         from ritesmith.runtime.external_mcp_policy import artifact_grants, risk_floor
 
@@ -237,10 +238,21 @@ class ExecutionService:
                     exec_orm.finished_at = datetime.now(UTC)
                 else:
                     await self._run_workflow(exec_orm, version_orm.content, req.input)
+            elif artifact_orm.artifact_type == ArtifactType.lua_script:
+                # The Lua runtime was removed. The crash path deprecates the legacy
+                # artifact and regenerates it in Luau from its original goal.
+                exec_orm.status = ExecutionStatus.failed
+                exec_orm.error_json = {
+                    "message": "Runtime error: lua_script is no longer supported; "
+                    "the artifact is being regenerated as luau_script"
+                }
+                exec_orm.finished_at = datetime.now(UTC)
+                if not exec_orm.dry_run:
+                    await self._deprecate_and_regen(exec_orm.artifact_id, version_orm)
             else:
                 profile = (version_orm.metadata_ or {}).get("runtime_profile", "transform_only")
                 # Scripts never receive privileged external grants (see external_mcp_policy).
-                await self._run_lua(
+                await self._run_script(
                     exec_orm,
                     version_orm,
                     req.input,
@@ -291,13 +303,13 @@ class ExecutionService:
     # Private
     # ------------------------------------------------------------------
 
-    async def _run_lua(
+    async def _run_script(
         self,
         exec_orm: ExecutionORM,
         version_orm,
         input_data: dict | None,
         profile: str = "transform_only",
-        artifact_type: str = "lua_script",
+        artifact_type: str = "luau_script",
     ) -> None:
         if exec_orm.dry_run:
             exec_orm.status = ExecutionStatus.succeeded
@@ -309,7 +321,7 @@ class ExecutionService:
 
         # Scripts run with no external grants, even inside a granted caller's context.
         with grant_execution(set()):
-            result = await self._script_runtime(artifact_type).execute(
+            result = await self.luau_runtime.execute(
                 content=version_orm.content,
                 input_data=input_data or {},
                 context={},
@@ -404,7 +416,7 @@ class ExecutionService:
         try:
             async with AsyncSessionLocal() as fresh_db:
                 llm = OpenAIProvider(self.settings)
-                await GenerationService(fresh_db, llm, self.settings).generate_lua(req)
+                await GenerationService(fresh_db, llm, self.settings).generate_script(req)
             log.info("background regen succeeded for crashed artifact %s", artifact_id)
         except Exception:
             log.error("background regen failed for crashed artifact %s", artifact_id, exc_info=True)
@@ -416,7 +428,7 @@ class ExecutionService:
         input_data: dict,
         bad_output: dict | None,
         schema_error: str,
-        artifact_type: str = "lua_script",
+        artifact_type: str = "luau_script",
     ) -> None:
         """Fire-and-forget trigger for the contract-repair background loop.
 
@@ -454,7 +466,7 @@ class ExecutionService:
         input_data: dict,
         bad_output: dict | None,
         schema_error: str,
-        artifact_type: str = "lua_script",
+        artifact_type: str = "luau_script",
     ) -> None:
         from ritesmith.core.repair import run_repair_loop
         from ritesmith.core.validation import ValidationPipeline
@@ -482,28 +494,19 @@ class ExecutionService:
 
         last_content = version_orm.content
         fixed_content: str | None = None
-        luau = artifact_type == "luau_script"
 
         async def attempt_fn(attempt: int) -> bool:
             nonlocal last_content, fixed_content
-            if luau:
-                repair_resp, _stats = await llm.repair_luau(
-                    original_goal=job.goal,
-                    current_script=last_content,
-                    validation_errors=[violation_message],
-                    attempt_number=attempt,
-                    tool_descriptions=describe_tools_for_prompt(profile),
-                    type_declarations=script_type_declarations(
-                        version_orm.input_schema, version_orm.output_schema
-                    ),
-                )
-            else:
-                repair_resp, _stats = await llm.repair_lua(
-                    original_goal=job.goal,
-                    current_script=last_content,
-                    validation_errors=[violation_message],
-                    attempt_number=attempt,
-                )
+            repair_resp, _stats = await llm.repair_luau(
+                original_goal=job.goal,
+                current_script=last_content,
+                validation_errors=[violation_message],
+                attempt_number=attempt,
+                tool_descriptions=describe_tools_for_prompt(profile),
+                type_declarations=script_type_declarations(
+                    version_orm.input_schema, version_orm.output_schema
+                ),
+            )
             candidate = repair_resp.repaired_content
             last_content = candidate
 
@@ -521,7 +524,7 @@ class ExecutionService:
             # Regression check: the repaired script must satisfy output_schema for the
             # exact input that triggered this repair — ValidationPipeline never checks
             # output_schema conformance on its own (only exact-match test_cases do).
-            regression = await self._script_runtime(artifact_type).execute(
+            regression = await self.luau_runtime.execute(
                 content=candidate,
                 input_data=input_data,
                 context={},

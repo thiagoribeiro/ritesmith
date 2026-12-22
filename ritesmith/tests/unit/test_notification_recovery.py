@@ -172,7 +172,7 @@ async def test_notification_proposal_uses_script_prompts_and_script_model():
         return_value=(
             json.dumps(
                 {
-                    "analysis": {"artifact_types": ["lua_script"]},
+                    "analysis": {"artifact_types": ["luau_script"]},
                     "script": {
                         "script": REFERENCE,
                         "name": "notify_inactive",

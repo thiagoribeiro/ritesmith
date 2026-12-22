@@ -12,7 +12,7 @@ async def test_a_commit_inside_a_test(client):
         "/artifacts",
         json={
             "name": _NAME,
-            "artifact_type": "lua_script",
+            "artifact_type": "luau_script",
             "content": "function run() return {} end",
         },
     )

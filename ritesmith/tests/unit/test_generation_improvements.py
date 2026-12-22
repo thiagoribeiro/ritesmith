@@ -601,7 +601,7 @@ async def test_fixture_failure_does_not_repair_the_generated_script(db_session, 
     )
     invalid = {**case(), "tool_fixtures": [], "source": "client"}
     with pytest.raises(GenerationFailedError, match="No acceptable script"):
-        await GenerationService(db_session, llm, Settings()).generate_lua(
+        await GenerationService(db_session, llm, Settings()).generate_script(
             GenerateScriptRequest(
                 intent="Notify dormant customers",
                 input_schema=INPUT,
@@ -653,7 +653,7 @@ def test_semantic_operations_cannot_silently_drop_fields_from_another_kind():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/generate", "/generate/lua", "/plans"])
+@pytest.mark.parametrize("path", ["/generate", "/generate/script", "/plans"])
 async def test_http_rejects_malformed_test_specs_without_a_model_call(path, make_client):
     from ritesmith.tests.fakes.llm import ScriptedLLM
 

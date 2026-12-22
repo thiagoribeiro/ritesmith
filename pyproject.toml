@@ -17,7 +17,6 @@ dependencies = [
     "alembic>=1.19",
     "python-ulid>=4.0",
     "python-dotenv>=1.2",
-    "lupa>=2.8",
     "openai>=2.53",
     "httpx>=0.28",
     "mcp>=1.0,<2.0",  # v2.0 rewrote the low-level Server API used in ritesmith/api/mcp_handler.py and mcp-server/server.py — migration tracked separately, do not bump without updating that code
@@ -33,7 +32,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# luau_script runtime; installed from a prebuilt wheel (deploy/wheels/README.md)
+# Required script runtime (luau_script); installed from a prebuilt wheel (deploy/wheels/README.md)
 luau = ["lunardyson>=0.1"]
 dev = [
     "pytest>=9.1",

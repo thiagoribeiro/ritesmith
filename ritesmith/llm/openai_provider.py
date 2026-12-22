@@ -79,8 +79,8 @@ _INTENT_SCHEMA = json.dumps(
         "domain": "text|math|crypto|network|documents|general",
         "suggested_name": "domain.verb_noun",
         "summary": "<one sentence summary>",
-        # Pipe notation like "domain"; models copied "lua_script OR trama_workflow" verbatim.
-        "artifact_types": ["lua_script|trama_workflow"],
+        # Pipe notation like "domain"; models copied "luau_script OR trama_workflow" verbatim.
+        "artifact_types": ["luau_script|trama_workflow"],
     },
     indent=2,
 )
@@ -136,8 +136,8 @@ _RETRY_BASE_S = 1.0
 # otherwise the workflow JSON is silently truncated and fails to parse.
 _MAX_TOKENS: dict[str, int] = {
     "intent": 1024,
-    "lua_gen": 6000,
-    "lua_repair": 6000,
+    "script_gen": 6000,
+    "script_repair": 6000,
     "workflow_gen": 8000,
     "workflow_repair": 8000,
     "reuse_judge": 256,
@@ -145,8 +145,8 @@ _MAX_TOKENS: dict[str, int] = {
 }
 _TEMPERATURE: dict[str, float] = {
     "intent": 0.0,
-    "lua_gen": 0.2,
-    "lua_repair": 0.0,
+    "script_gen": 0.2,
+    "script_repair": 0.0,
     "workflow_gen": 0.2,
     "workflow_repair": 0.0,
     "reuse_judge": 0.0,
@@ -155,7 +155,6 @@ _TEMPERATURE: dict[str, float] = {
 
 
 class OpenAIProvider(LLMProvider):
-    supports_luau = True
     supports_proposal = True
     supports_agent = True
 
@@ -514,75 +513,6 @@ class OpenAIProvider(LLMProvider):
         content = response.choices[0].message.content or "{}"
         return content, stats
 
-    async def generate_lua(
-        self,
-        goal: str,
-        input_schema: dict | None,
-        output_schema: dict | None,
-        allowed_host_functions: list[str],
-        similar_artifacts: list[dict],
-        constraints: dict,
-    ) -> tuple[LuaGenerationResponse, LLMCallStats]:
-        user_msg = prompts.lua_generation_user(
-            goal=goal,
-            input_schema=input_schema,
-            output_schema=output_schema,
-            allowed_host_functions=allowed_host_functions,
-            similar_artifacts=similar_artifacts,
-            constraints=constraints,
-            response_schema=_LUA_RESPONSE_SCHEMA,
-        )
-        raw, stats = await self._chat_with_retry(
-            model=self.model,
-            system=prompts.lua_generation_system(),
-            user=user_msg,
-            max_tokens=_MAX_TOKENS["lua_gen"],
-            temperature=_TEMPERATURE["lua_gen"],
-            method="lua_gen",
-        )
-        try:
-            data = json.loads(raw)
-            self._examples(
-                stats,
-                [],
-                format_version="luau-body-v1"
-                if isinstance(data.get("script"), dict)
-                else "script-full-v1",
-            )
-            return LuaGenerationResponse(**expand_script(data)), stats
-        except Exception as e:
-            self._invalid_response(stats, e)
-            raise LLMError(f"Failed to parse LLM response: {e}\nRaw: {raw[:200]}") from e
-
-    async def repair_lua(
-        self,
-        original_goal: str,
-        current_script: str,
-        validation_errors: list[str],
-        attempt_number: int,
-    ) -> tuple[RepairResponse, LLMCallStats]:
-        user_msg = prompts.lua_repair_user(
-            original_goal=original_goal,
-            current_script=current_script,
-            validation_errors=validation_errors,
-            attempt_number=attempt_number,
-            response_schema=_REPAIR_RESPONSE_SCHEMA,
-        )
-        raw, stats = await self._chat_with_retry(
-            model=self.model,
-            system=prompts.lua_repair_system(),
-            user=user_msg,
-            max_tokens=_MAX_TOKENS["lua_repair"],
-            temperature=_TEMPERATURE["lua_repair"],
-            method="lua_repair",
-        )
-        try:
-            data = json.loads(raw)
-            return RepairResponse(**data), stats
-        except Exception as e:
-            self._invalid_response(stats, e)
-            raise LLMError(f"Failed to parse repair response: {e}") from e
-
     async def generate_luau(
         self,
         goal: str,
@@ -611,8 +541,8 @@ class OpenAIProvider(LLMProvider):
             system=prompts.luau_generation_system(self.settings.generation_luau_assembly)
             + (ASSEMBLY_RULES if self.settings.generation_luau_assembly else ""),
             user=user_msg,
-            max_tokens=_MAX_TOKENS["lua_gen"],
-            temperature=_TEMPERATURE["lua_gen"],
+            max_tokens=_MAX_TOKENS["script_gen"],
+            temperature=_TEMPERATURE["script_gen"],
             method="luau_gen",
         )
         try:
@@ -651,8 +581,8 @@ class OpenAIProvider(LLMProvider):
             model=self.model,
             system=prompts.luau_repair_system(),
             user=user_msg,
-            max_tokens=_MAX_TOKENS["lua_repair"],
-            temperature=_TEMPERATURE["lua_repair"],
+            max_tokens=_MAX_TOKENS["script_repair"],
+            temperature=_TEMPERATURE["script_repair"],
             method="luau_repair",
         )
         try:
@@ -1010,7 +940,6 @@ Return source="intent". The implementation is intentionally unavailable.
         similar_artifacts=None,
         allow_dependencies=True,
     ):
-        from ritesmith.runtime.host_functions import list_names_for_profile
         from ritesmith.runtime.luau import describe_tools_for_prompt, script_type_declarations
 
         base_url = self.settings.public_url or "http://ritesmith:8081"
@@ -1058,10 +987,8 @@ Return source="intent". The implementation is intentionally unavailable.
         if kind != "workflow":
             system_parts.append(
                 prompts.luau_generation_system(self.settings.generation_luau_assembly)
-                if language == "luau"
-                else prompts.lua_generation_system()
             )
-            if language == "luau" and self.settings.generation_luau_assembly:
+            if self.settings.generation_luau_assembly:
                 system_parts.append(ASSEMBLY_RULES)
             user_parts.append(
                 "SCRIPT CONTRACTS: "
@@ -1074,11 +1001,8 @@ Return source="intent". The implementation is intentionally unavailable.
                     separators=(",", ":"),
                 )
             )
-            if language == "luau":
-                user_parts.append(script_type_declarations(input_schema, output_schema))
-                user_parts.append("SCRIPT TOOLS:\n" + "\n".join(describe_tools_for_prompt(profile)))
-            else:
-                user_parts.append("SCRIPT TOOLS: " + json.dumps(list_names_for_profile(profile)))
+            user_parts.append(script_type_declarations(input_schema, output_schema))
+            user_parts.append("SCRIPT TOOLS:\n" + "\n".join(describe_tools_for_prompt(profile)))
         if similar_artifacts:
             filtered = [
                 artifact
@@ -1104,7 +1028,7 @@ Return source="intent". The implementation is intentionally unavailable.
             schemas["script"] = json.loads(
                 _script_schema(
                     _LUA_RESPONSE_SCHEMA,
-                    language == "luau" and self.settings.generation_luau_assembly,
+                    self.settings.generation_luau_assembly,
                 )
             )
         if kind != "script":
@@ -1165,31 +1089,29 @@ Return source="intent". The implementation is intentionally unavailable.
                 raise ValueError(
                     "single-artifact interface cannot materialize a new script dependency"
                 )
-            types = proposal.analysis.artifact_types
-            if any(t not in ("lua_script", "luau_script", "trama_workflow") for t in types):
+            # The model may still say "lua_script" for "a script": it is always Luau.
+            types = [
+                "luau_script" if t == "lua_script" else t for t in proposal.analysis.artifact_types
+            ]
+            if any(t not in ("luau_script", "trama_workflow") for t in types):
                 # The candidates themselves say what was produced; a malformed label
                 # must not discard an otherwise valid script or workflow.
                 types = []
             if not types:
-                types = (
-                    ["lua_script" if language == "lua" else "luau_script"]
-                    if proposal.script
-                    else []
-                ) + (["trama_workflow"] if proposal.workflow else [])
-                proposal.analysis.artifact_types = types
-            if not types or any(
-                t not in ("lua_script", "luau_script", "trama_workflow") for t in types
-            ):
+                types = (["luau_script"] if proposal.script else []) + (
+                    ["trama_workflow"] if proposal.workflow else []
+                )
+            proposal.analysis.artifact_types = types
+            if not types or any(t not in ("luau_script", "trama_workflow") for t in types):
                 raise ValueError("proposal must contain supported artifact candidates")
             proposal.analysis.requires_workflow = "trama_workflow" in types
-            proposal.analysis.requires_lua = any(t in ("lua_script", "luau_script") for t in types)
+            proposal.analysis.requires_lua = "luau_script" in types
             if (
                 proposal.analysis.requires_workflow or "trama_workflow" in types
             ) and proposal.workflow is None:
                 raise ValueError("proposal missing workflow")
             if (
-                not proposal.analysis.requires_workflow
-                or any(t in ("lua_script", "luau_script") for t in types)
+                not proposal.analysis.requires_workflow or "luau_script" in types
             ) and proposal.script is None:
                 raise ValueError("proposal missing script")
             return proposal, stats

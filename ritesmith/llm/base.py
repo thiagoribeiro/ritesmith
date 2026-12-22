@@ -83,9 +83,6 @@ class LLMCallStats(BaseModel):
 
 
 class LLMProvider(ABC):
-    # Providers that implement generate_luau/repair_luau set this to True; the
-    # GenerationService falls back to Lua for providers that do not.
-    supports_luau: bool = False
     supports_proposal: bool = False
     supports_agent: bool = False
 
@@ -100,26 +97,6 @@ class LLMProvider(ABC):
 
     def fallback(self) -> "LLMProvider":
         return self
-
-    @abstractmethod
-    async def generate_lua(
-        self,
-        goal: str,
-        input_schema: dict | None,
-        output_schema: dict | None,
-        allowed_host_functions: list[str],
-        similar_artifacts: list[dict],
-        constraints: dict,
-    ) -> tuple[LuaGenerationResponse, LLMCallStats]: ...
-
-    @abstractmethod
-    async def repair_lua(
-        self,
-        original_goal: str,
-        current_script: str,
-        validation_errors: list[str],
-        attempt_number: int,
-    ) -> tuple[RepairResponse, LLMCallStats]: ...
 
     @abstractmethod
     async def analyze_intent(

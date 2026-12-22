@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr, computed_field
 
 
 class ArtifactType(StrEnum):
+    # Legacy only: the Lua (lupa) runtime was removed. Stored rows still parse;
+    # executing one deprecates it and regenerates it as luau_script.
     lua_script = "lua_script"
     luau_script = "luau_script"
     shell_script = "shell_script"
