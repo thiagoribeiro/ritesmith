@@ -50,8 +50,8 @@ async def test_forbidden_os_fails():
 
 @pytest.mark.asyncio
 async def test_size_limit_lines_fails():
-    # Gera script com 70 linhas
-    lines = ["-- comment"] * 68 + ["function run(input, ctx) return {} end", ""]
+    # Gera script com 100 linhas (o limite Luau é 1.5x 60)
+    lines = ["-- comment"] * 98 + ["function run(input, ctx) return {} end", ""]
     script = "\n".join(lines)
     pipeline = ValidationPipeline(make_settings())
     result = await pipeline.run(script, "luau_script")
@@ -86,14 +86,14 @@ async def test_http_in_readonly_network_passes():
     pipeline = ValidationPipeline(make_settings())
     script = """
 function run(input, ctx)
-    local r = http.request("GET", "https://api.example.com")
+    local r = tools.http.request({ method = "GET", url = "https://api.example.com" })
     return {status = r.status}
 end
 """
     result = await pipeline.run(script, "luau_script", profile="readonly_network")
     # http.request é permitido em readonly_network
     allowed_primitives_check = next(
-        (c for c in result.checks if c.name == "allowed_primitives"), None
+        (c for c in result.checks if c.name == "luau_tools_in_profile"), None
     )
     assert allowed_primitives_check is not None
     assert allowed_primitives_check.status == "passed"

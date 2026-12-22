@@ -70,7 +70,10 @@ async def test_a_failing_provider_does_not_block_the_others(db_session, monkeypa
 # POST /generate (GenerationDispatcher)
 # ---------------------------------------------------------------------------
 
-LUA_SCRIPT = "function run(input, context) return { doubled = (input.value or 0) * 2 } end"
+LUA_SCRIPT = (
+    "function run(input: { [string]: any }, context: { [string]: any }) "
+    "return { doubled = (input.value or 0) * 2 } end"
+)
 
 
 def _workflow_definition() -> dict:

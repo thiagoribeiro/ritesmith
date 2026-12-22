@@ -424,7 +424,7 @@ async def test_typed_script_generation_uses_agent_after_reuse_check(monkeypatch)
     svc = generation.GenerationService(
         db=MagicMock(), llm=llm, settings=Settings(generation_mode="agent")
     )
-    monkeypatch.setattr(svc, "_resolve_language", lambda req: "luau")
+    monkeypatch.setattr(generation, "luau_available", lambda: True)
     reuse = AsyncMock(return_value=None)
     monkeypatch.setattr(generation, "check_reuse", reuse)
 

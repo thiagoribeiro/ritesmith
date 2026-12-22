@@ -514,7 +514,7 @@ async def test_compound_plan_binds_validated_script_before_persisting_workflow(d
         definition["nodes"][0]["action"]["request"]["body"]["artifact_id"] == generated.artifact_id
     )
     assert response.steps[0].artifact_id == generated.artifact_id
-    assert generated.metadata["certification"] == "lua"
+    assert generated.metadata["certification"] == "strict"
     assert any(n["id"] == "rs_complete" for n in definition["nodes"])
     assert [method for method, _ in llm.calls] == ["propose"]
 
