@@ -2,7 +2,7 @@
 
 import pytest
 
-from ritesmith.config import Settings
+from ritesmith.config import Settings, get_settings
 from ritesmith.core.approval import issue_approval_token, verify_approval_token
 
 SCRIPT = "function run(input, context) return { ok = true } end"
@@ -38,9 +38,8 @@ async def _high_risk_artifact(client) -> str:
 
 async def test_approved_execution_runs(client):
     artifact_id = await _high_risk_artifact(client)
-    approval = await client.post(f"/artifacts/{artifact_id}/versions/1/approve")
-    assert approval.status_code == 200, approval.text
-    token = approval.json()["approval_token"]
+    # Tokens are internal now (issued for helpers of gate-approved plans).
+    token = issue_approval_token(get_settings(), artifact_id, 1)
 
     resp = await client.post(
         "/executions", json={"artifact_id": artifact_id, "input": {}, "approval_token": token}
@@ -62,14 +61,14 @@ async def test_arbitrary_token_no_longer_bypasses_approval(client, token):
 async def test_token_for_another_artifact_is_rejected(client):
     first = await _high_risk_artifact(client)
     second = await _high_risk_artifact(client)
-    token = (await client.post(f"/artifacts/{first}/versions/1/approve")).json()["approval_token"]
+    token = issue_approval_token(get_settings(), first, 1)
     resp = await client.post(
         "/executions", json={"artifact_id": second, "input": {}, "approval_token": token}
     )
     assert resp.json()["status"] == "waiting"
 
 
-async def test_approving_a_missing_version_is_404(client):
+async def test_artifact_approval_endpoint_is_gone(client):
     artifact_id = await _high_risk_artifact(client)
-    resp = await client.post(f"/artifacts/{artifact_id}/versions/99/approve")
-    assert resp.status_code == 404
+    resp = await client.post(f"/artifacts/{artifact_id}/versions/1/approve")
+    assert resp.status_code in (404, 405)

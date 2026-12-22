@@ -227,6 +227,11 @@ class Settings(BaseSettings):
     workflow_stub: bool = False  # RITESMITH_WORKFLOW_STUB
     # false = workflows using privileged external MCP tools run without human approval.
     external_mcp_writes_require_approval: bool = True
+    # Approval service (the NimChat connector) behind the standard approval gate
+    # (core/approval_gate.py). Without it, plans that need approval are blocked.
+    approval_url: str | None = None  # RITESMITH_APPROVAL_URL
+    approval_token: str | None = None  # RITESMITH_APPROVAL_TOKEN
+    approval_ttl_minutes: int = 1440  # how long an approval card stays open
     # Delegations whose acceptance Trama never confirmed are closed after this window;
     # their execution grants stop working from then on.
     submission_unknown_ttl_seconds: int = 900  # RITESMITH_SUBMISSION_UNKNOWN_TTL_SECONDS

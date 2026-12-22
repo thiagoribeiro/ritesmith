@@ -569,5 +569,22 @@ def test_delayed_action_params_are_closed(change):
 
 
 def test_only_caller_fixed_recipes_skip_verification():
-    assert TEMPLATES["delayed_action"].verify is False
-    assert all(t.verify for name, t in TEMPLATES.items() if name != "delayed_action")
+    unverified = {"delayed_action", "direct_call"}
+    assert all(TEMPLATES[name].verify is False for name in unverified)
+    assert all(t.verify for name, t in TEMPLATES.items() if name not in unverified)
+
+
+def test_direct_call_is_one_capability_call():
+    from ritesmith.workflows.templates import DirectCall, direct_call_workflow
+
+    spec = DirectCall(capability="mcp_calendar.create_event", input={"title": "Dentista"})
+    definition = direct_call_workflow(spec, "http://rs")
+    (node,) = definition["nodes"]
+    assert definition["entrypoint"] == "call" and node["next"] == "end"
+    assert node["action"]["request"]["url"] == "http://rs/trama/execute"
+    assert node["action"]["request"]["body"] == {
+        "capability_name": "mcp_calendar.create_event",
+        "input": {"title": "Dentista"},
+    }
+    with pytest.raises(ValueError):
+        DirectCall(capability="no dots here", input={})

@@ -3,7 +3,8 @@
 A token is an HMAC-SHA256 of "<artifact_id>:<version>" under a server secret,
 with a purpose prefix that keeps it distinct from other signed values (such as
 external MCP grants). It approves exactly one artifact version and cannot be made
-up by a caller. Tokens are issued by POST /artifacts/{id}/versions/{version}/approve.
+up by a caller. Tokens are internal: /trama/execute issues them for the helpers of a
+plan whose approval gate RiteSmith confirmed (core/approval_gate.py).
 """
 
 import functools

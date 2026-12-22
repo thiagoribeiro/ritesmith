@@ -120,13 +120,11 @@ def test_global_mcp_name_collision():
 
 
 @pytest.mark.asyncio
-async def test_configured_token_required_for_approval_and_execution(db_session, make_client):
+async def test_configured_token_required_for_execution(db_session, make_client):
     artifact, _ = await make_artifact(db_session)
     settings = get_settings().model_copy(update={"api_token": unique()})
     headers = {"Authorization": f"Bearer {settings.api_token}"}
-    path = f"/artifacts/{artifact.artifact_id}/versions/1/approve"
     async with make_client(settings=settings) as client:
-        assert (await client.post(path)).status_code == 401
         assert (
             await client.post(
                 "/executions",
@@ -134,7 +132,6 @@ async def test_configured_token_required_for_approval_and_execution(db_session, 
                 json={"artifact_id": artifact.artifact_id},
             )
         ).status_code == 401
-        assert (await client.post(path, headers=headers)).status_code == 200
         assert (
             await client.post(
                 "/executions", headers=headers, json={"artifact_id": artifact.artifact_id}

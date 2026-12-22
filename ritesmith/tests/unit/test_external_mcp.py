@@ -3,6 +3,7 @@
 import asyncio
 from unittest.mock import Mock
 
+import pytest
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 
 from ritesmith.config import ExternalMCPConfig
@@ -158,6 +159,20 @@ def test_privileged_external_mcp_requires_runtime_grant_and_direct_auth():
     with patch(
         "ritesmith.runtime.providers.external_mcp.get_settings",
         return_value=SimpleNamespace(mcp_access_token="test-secret"),
+    ):
+        (direct,) = provider.mcp_tools()
+        token = direct_authenticated.set(True)
+        try:
+            # With approval required (default), a privileged direct call is refused.
+            with pytest.raises(PermissionError, match="direct_call plan"):
+                asyncio.run(direct.fn())
+        finally:
+            direct_authenticated.reset(token)
+    with patch(
+        "ritesmith.runtime.providers.external_mcp.get_settings",
+        return_value=SimpleNamespace(
+            mcp_access_token="test-secret", external_mcp_writes_require_approval=False
+        ),
     ):
         (direct,) = provider.mcp_tools()
         assert direct.read_only is False and direct.privileged

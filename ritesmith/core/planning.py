@@ -158,12 +158,11 @@ _ALLOWED_TRANSITIONS: dict[PlanStatus, set[PlanStatus]] = {
         PlanStatus.cancelled,
     },
     PlanStatus.approved: {
-        # Execution-time policy may still ask for a human decision (see submit).
-        PlanStatus.proposed,
         PlanStatus.persisted,
         PlanStatus.executing,
         PlanStatus.completed,
         PlanStatus.failed,
+        PlanStatus.rejected,
         PlanStatus.cancelled,
     },
     PlanStatus.persisted: {
@@ -172,7 +171,12 @@ _ALLOWED_TRANSITIONS: dict[PlanStatus, set[PlanStatus]] = {
         PlanStatus.failed,
         PlanStatus.cancelled,
     },
-    PlanStatus.executing: {PlanStatus.completed, PlanStatus.failed, PlanStatus.cancelled},
+    PlanStatus.executing: {
+        PlanStatus.completed,
+        PlanStatus.failed,
+        PlanStatus.rejected,
+        PlanStatus.cancelled,
+    },
     PlanStatus.failed: {PlanStatus.superseded},
 }
 
@@ -408,14 +412,18 @@ class PlanBuilder:
         if mismatch:
             any_blocked = True
 
-        # 5. Determine plan status
-        if any_blocked:
+        # 5. Determine plan status. An execute-mode plan that needs a human decision is
+        # approved to run behind the approval gate; without an approval service it is
+        # blocked rather than left waiting for an approval nobody can give.
+        needs_human = any_requires_approval or bool(
+            req.constraints and req.constraints.require_approval_for_execution
+        )
+        gate_unavailable = (
+            needs_human and req.mode == GenerationMode.execute and not self.settings.approval_url
+        )
+        if any_blocked or gate_unavailable:
             plan_status = PlanStatus.blocked
-        elif (
-            any_requires_approval
-            or req.constraints
-            and req.constraints.require_approval_for_execution
-        ):
+        elif needs_human and req.mode != GenerationMode.execute:
             plan_status = PlanStatus.proposed
         else:
             plan_status = PlanStatus.approved
@@ -443,6 +451,17 @@ class PlanBuilder:
             aggregate_policy = PolicyDecision(
                 decision=PolicyDecisionValue.deny,
                 reason=f"O que foi construído não corresponde ao pedido: {verification['reason']}",
+            )
+        elif gate_unavailable:
+            aggregate_policy = PolicyDecision(
+                decision=PolicyDecisionValue.deny,
+                reason="Aprovação indisponível: configure RITESMITH_APPROVAL_URL",
+            )
+        elif needs_human and not any_blocked:
+            # Recorded on the plan: privileged callbacks wait for the gate's confirmation.
+            aggregate_policy = PolicyDecision(
+                decision=PolicyDecisionValue.require_approval,
+                reason=(aggregate_policy.reason if aggregate_policy else "Approval requested"),
             )
 
         # 6. Persist plan
@@ -780,15 +799,13 @@ class PlanBuilder:
     # Lifecycle transitions
     # ------------------------------------------------------------------
 
-    async def submit(self, plan: Plan, *, approved: bool = False) -> None:
+    async def submit(self, plan: Plan) -> None:
         """Wait for Trama admission, never for the scheduled work to finish.
 
-        ``approved`` means a human approved this plan (POST /plans/{id}/approve).
-        The approval then covers the exact artifact versions pinned at build time,
-        so the root executions receive server-issued approval tokens.
+        A plan that needs a human decision is not parked: its root execution is
+        delegated behind the approval gate (core/approval_gate.py), which asks in
+        NimChat and runs the plan only after RiteSmith confirms the decision.
         """
-        from ritesmith.core.approval import issue_approval_token
-
         row = await self._get_orm(plan.plan_id)
         if row.mode != GenerationMode.execute or row.status != PlanStatus.approved:
             raise InvalidTransitionError("Plan is not ready for execution")
@@ -801,25 +818,20 @@ class PlanBuilder:
             await self._finish(row, PlanStatus.failed, "No persisted entry point")
         else:
             service = ExecutionService(db=self.db, settings=self.settings, audit=self.audit)
+            service.approval_title = plan.readback or row.intent
+            service.force_approval = bool(
+                (row.constraints or {}).get("require_approval_for_execution")
+            )
             continuation = (row.context or {}).get("continuation")
             payload = {**continuation, "continuation": continuation} if continuation else None
             for artifact in roots:
-                version = pinned.get(artifact.artifact_id, artifact.version)
-                token = (
-                    issue_approval_token(self.settings, artifact.artifact_id, version)
-                    if approved
-                    else None
-                )
-                # A distinct key: the unapproved attempt may already hold the plain one.
-                suffix = ":approved" if approved else ""
                 result = await service.create_execution(
                     CreateExecutionRequest(
                         artifact_id=artifact.artifact_id,
-                        version=version,
+                        version=pinned.get(artifact.artifact_id, artifact.version),
                         plan_id=plan.plan_id,
-                        idempotency_key=f"plan:{plan.plan_id}:{artifact.artifact_id}{suffix}",
+                        idempotency_key=f"plan:{plan.plan_id}:{artifact.artifact_id}",
                         input=payload,
-                        approval_token=token,
                     )
                 )
                 # No row lock across the network call. Completion or cancellation can win.
@@ -833,13 +845,8 @@ class PlanBuilder:
                     break
                 error = result.error or {}
                 if error.get("submission_unknown"):
-                    # Leave approval intact for a late callback. Do not submit twice.
+                    # Leave the plan intact for a late callback. Do not submit twice.
                     await self.db.commit()
-                    break
-                if error.get("requires_approval") and not approved:
-                    # Execution policy wants a human decision the build did not foresee
-                    # (e.g. certification). Ask for it instead of failing the plan.
-                    await self._propose(row, error.get("reason"))
                     break
                 if result.status != ExecutionStatus.succeeded:
                     reason = error.get("reason") or error.get("message") or result.status
@@ -860,21 +867,6 @@ class PlanBuilder:
         )
         plan.executions = await self._executions(plan.plan_id)
 
-    async def _propose(self, row: PlanORM, reason: str | None) -> None:
-        self._assert_transition(row, PlanStatus.proposed)
-        row.status = PlanStatus.proposed
-        row.updated_at = datetime.now(UTC)
-        row.policy_decision = PolicyDecision(
-            decision=PolicyDecisionValue.require_approval,
-            reason=reason or "Execution requires approval",
-        ).model_dump()
-        await self.db.flush()
-        if self.audit:
-            await self.audit.log_event(
-                "plan.approval_required", "plan", row.plan_id, payload={"reason": reason}
-            )
-        await self.db.commit()
-
     async def get_plan(self, plan_id: str) -> Plan:
         result = await self.db.execute(select(PlanORM).where(PlanORM.plan_id == plan_id))
         plan_orm = result.scalar_one_or_none()
@@ -883,7 +875,13 @@ class PlanBuilder:
         return await self._orm_to_schema(plan_orm)
 
     async def approve_plan(self, plan_id: str, req: ApprovePlanRequest) -> Plan:
+        """Accept a proposal (propose/persist modes). Execute-mode plans are never
+        approved here: their human decision is the approval gate (core/approval_gate.py)."""
         plan_orm = await self._get_orm(plan_id)
+        if plan_orm.mode == GenerationMode.execute:
+            raise InvalidTransitionError(
+                "Execute-mode plans are approved through the approval gate, not this endpoint"
+            )
         self._assert_transition(plan_orm, PlanStatus.approved)
         plan_orm.status = PlanStatus.approved
         plan_orm.approved_at = datetime.now(UTC)
@@ -895,11 +893,30 @@ class PlanBuilder:
                 "plan.approved", "plan", plan_id, payload={"comment": req.comment}
             )
         await self.db.commit()
-        plan = await self._orm_to_schema(plan_orm)
-        if plan_orm.mode == GenerationMode.execute:
-            # Approval of an execute-mode plan is the go-ahead: submit it now.
-            await self.submit(plan, approved=True)
-        return plan
+        return await self._orm_to_schema(plan_orm)
+
+    async def confirm_approval(self, plan_id: str) -> Plan:
+        """Called by the approval gate once it reads "approved". RiteSmith re-reads the
+        decision from the approval service itself and records it; privileged callbacks
+        of the plan are refused until then (routes/trama.py)."""
+        from ritesmith.core import approval_gate
+
+        plan_orm = await self._get_orm(plan_id, for_update=True)
+        if plan_orm.status not in (PlanStatus.approved, PlanStatus.executing):
+            raise InvalidTransitionError(f"Plan is {plan_orm.status}; nothing to approve")
+        if plan_orm.approved_at is None:
+            status = await approval_gate.decision(self.settings, plan_id)
+            if status != "approved":
+                raise InvalidTransitionError(f"Approval service reports {status}")
+            plan_orm.approved_at = datetime.now(UTC)
+            plan_orm.updated_at = plan_orm.approved_at
+            await self.db.flush()
+            if self.audit:
+                await self.audit.log_event(
+                    "plan.approved", "plan", plan_id, payload={"via": "gate"}
+                )
+            await self.db.commit()
+        return await self._orm_to_schema(plan_orm)
 
     async def reject_plan(self, plan_id: str, req: RejectPlanRequest) -> Plan:
         plan_orm = await self._get_orm(plan_id)
@@ -916,7 +933,10 @@ class PlanBuilder:
 
     async def complete_plan(self, plan_id: str, req: CompletePlanRequest) -> Plan:
         plan_orm = await self._get_orm(plan_id)
-        target = PlanStatus.completed if req.status == "completed" else PlanStatus.failed
+        target = {
+            "completed": PlanStatus.completed,
+            "rejected": PlanStatus.rejected,  # the approval gate's "no"
+        }.get(req.status, PlanStatus.failed)
         await self._finish(plan_orm, target, req.summary)
         return await self._orm_to_schema(plan_orm)
 
@@ -1086,8 +1106,11 @@ class PlanBuilder:
     # Private helpers
     # ------------------------------------------------------------------
 
-    async def _get_orm(self, plan_id: str) -> PlanORM:
-        result = await self.db.execute(select(PlanORM).where(PlanORM.plan_id == plan_id))
+    async def _get_orm(self, plan_id: str, for_update: bool = False) -> PlanORM:
+        stmt = select(PlanORM).where(PlanORM.plan_id == plan_id)
+        if for_update:
+            stmt = stmt.with_for_update()
+        result = await self.db.execute(stmt)
         plan_orm = result.scalar_one_or_none()
         if not plan_orm:
             raise NotFoundError(f"Plan {plan_id} not found")

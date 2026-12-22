@@ -16,7 +16,8 @@ from ritesmith.llm.base import LLMProvider
 from ritesmith.llm.openai_provider import OpenAIProvider
 from ritesmith.storage.postgres import get_db
 
-_PLAN_COMPLETION = re.compile(r"^/plans/[^/]+/complete$")
+# Called by Trama with the Trama token: completion callbacks and the approval gate's confirm.
+_PLAN_COMPLETION = re.compile(r"^/plans/[^/]+/(?:complete|approval)$")
 
 
 def _bearer_matches(supplied: str, secret: str | None) -> bool:

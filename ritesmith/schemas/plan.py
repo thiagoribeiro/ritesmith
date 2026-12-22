@@ -110,7 +110,7 @@ class CancelPlanRequest(BaseModel):
 
 
 class CompletePlanRequest(BaseModel):
-    status: str = "completed"  # "completed" or "failed"
+    status: str = "completed"  # "completed", "failed" or "rejected" (approval gate)
     summary: str | None = None
 
 

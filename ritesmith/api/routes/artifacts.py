@@ -1,8 +1,6 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ritesmith.config import Settings, get_settings
-from ritesmith.core.approval import issue_approval_token
 from ritesmith.core.exceptions import NotFoundError
 from ritesmith.registry.models import Artifact as ArtifactORM
 from ritesmith.registry.models import ArtifactVersion as ArtifactVersionORM
@@ -152,33 +150,3 @@ async def get_artifact_version(
         raise NotFoundError(f"Artifact '{artifact_id}' version {version} not found")
     artifact, av = pair
     return _build_artifact(artifact, av)
-
-
-@router.post("/{artifact_id}/versions/{version}/approve")
-async def approve_artifact_version(
-    artifact_id: str,
-    version: int,
-    db: AsyncSession = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-) -> dict:
-    """Issues the approval token that lets this exact version run when policy requires approval."""
-    from ritesmith.runtime.external_mcp_policy import artifact_grants
-
-    svc = RegistryService(db)
-    pair = await svc.get_artifact_with_version(artifact_id, version)
-    if not pair:
-        raise NotFoundError(f"Artifact '{artifact_id}' version {version} not found")
-    artifact_orm, version_orm = pair
-    meta = version_orm.metadata_ if isinstance(version_orm.metadata_, dict) else {}
-    return {
-        "artifact_id": artifact_id,
-        "version": version,
-        "approval_token": issue_approval_token(settings, artifact_id, version),
-        "privileged_capabilities": sorted(
-            artifact_grants(
-                artifact_orm.artifact_type,
-                version_orm.content,
-                meta.get("runtime_profile", "transform_only"),
-            )
-        ),
-    }

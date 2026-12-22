@@ -91,6 +91,8 @@ async def test_real_mcp_and_approved_luau(transport, db_session, register_provid
         else (upstream.streamable_http_app(), "/mcp")
     )
     monkeypatch.setenv("RITESMITH_MCP_ACCESS_TOKEN", "test-service-token")
+    # Direct privileged calls exist only with approval turned off (else: direct_call plan).
+    monkeypatch.setenv("RITESMITH_EXTERNAL_MCP_WRITES_REQUIRE_APPROVAL", "false")
     get_settings.cache_clear()
     settings = get_settings()
     async with serve(app) as base:

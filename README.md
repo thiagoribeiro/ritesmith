@@ -444,12 +444,20 @@ tools returning sensitive data for less-trusted callers.
   callbacks (`rs_complete`, `onFailureCallback`) are bound with the Trama token at
   execution time and are accepted on `POST /plans/{id}/complete`. Every REST client
   (the agent client, the stdio MCP server) must send `Authorization: Bearer <token>`.
-- A plan whose artifacts use privileged MCP tools is built as `proposed`: plan
-  policy uses the same effective risk as execution. `POST /plans/{id}/approve` on an
-  execute-mode plan submits it immediately, with approval tokens for the artifact
-  versions pinned when the plan was built; helper scripts that the approved
-  workflow calls through `/trama/execute` are approved the same way. If execution
-  policy still asks for approval, the plan returns to `proposed` instead of failing.
+- **One way to approve: the approval gate.** Plan policy uses the same effective
+  risk as execution. An execute-mode plan that needs a human decision is delegated
+  with a standard gate in front of its workflow (`core/approval_gate.py`); a script
+  that needs approval runs as a one-step workflow behind it. The gate asks the
+  approval service (`RITESMITH_APPROVAL_URL`, the NimChat connector, with
+  `RITESMITH_APPROVAL_TOKEN`) to show an approval card, sleeps until the decision
+  (the service wakes the workflow), then calls `POST /plans/{id}/approval`: RiteSmith
+  re-reads the decision itself and records `approved_at`. Only then does the plan run;
+  privileged callbacks and helper approvals are refused until `approved_at` is set,
+  and the versions run are those pinned when the plan was built. A rejected or expired
+  card closes the plan as `rejected`. Cards stay open `RITESMITH_APPROVAL_TTL_MINUTES`
+  (default 1440). Without an approval service such plans are `blocked`.
+  `POST /plans/{id}/approve` only accepts proposals of propose/persist-mode plans;
+  approval tokens are internal.
 - A delegation Trama never confirmed (`submission_unknown`) keeps its grants for
   `RITESMITH_SUBMISSION_UNKNOWN_TTL_SECONDS` (default 900). After that a background
   task closes the execution and fails an open plan with a callback.
